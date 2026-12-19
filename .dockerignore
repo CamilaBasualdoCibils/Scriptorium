@@ -1,0 +1,10 @@
+.git
+build
+vcpkg_installed
+Web/node_modules
+Web/dist
+*.gguf
+.agents
+.codex
+.aws
+Data

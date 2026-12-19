@@ -1,0 +1,23 @@
+{
+  "name": "scriptorium",
+  "version-string": "0.1.0",
+  "builtin-baseline": "e456309491fd875487bf02b8a0dca76c1b1b00cc",
+  "dependencies": [
+    {
+      "name": "drogon",
+      "default-features": false,
+      "features": [
+        "sqlite3"
+      ]
+    },
+    "tomlplusplus",
+    "spdlog",
+    {
+      "name": "trantor",
+      "features": [
+        "spdlog"
+      ]
+    },
+    "openssl"
+  ]
+}

@@ -1,0 +1,14 @@
+[server]
+host = "0.0.0.0"
+port = 8787
+
+[database]
+provider = "sqlite"
+path = "/Config/scriptorium.db"
+
+[content_store]
+provider = "filesystem"
+path = "/Library"
+
+[cache]
+path = "/Cache"

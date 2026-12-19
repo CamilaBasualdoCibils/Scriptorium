@@ -1,0 +1,12 @@
+find_package(Threads REQUIRED)
+
+foreach(test IN ITEMS ContentStore Configuration Database)
+    add_executable(scriptorium_test_${test} ${test}Tests.cpp)
+    target_link_libraries(scriptorium_test_${test} PRIVATE scriptorium_storage Threads::Threads)
+    if(test STREQUAL "Configuration")
+        add_test(NAME ${test} COMMAND scriptorium_test_${test} "${PROJECT_SOURCE_DIR}")
+    else()
+        add_test(NAME ${test} COMMAND scriptorium_test_${test})
+    endif()
+    set_tests_properties(${test} PROPERTIES TIMEOUT 120)
+endforeach()
