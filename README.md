@@ -1,3 +1,12 @@
+> [!IMPORTANT]
+> **TODO BEFORE PUBLIC RELEASE: OBTAIN ROYAL ROAD'S EXPRESS PERMISSION FOR AUTOMATED ACCESS.**
+>
+> Royal Road's Terms of Service restrict automated access.
+> Contact Royal Road to discuss authorization for search,
+> metadata retrieval, update monitoring, and content acquisition.
+>
+> https://www.royalroad.com/tos
+
 # Scriptorium
 
 Scriptorium is a self-hosted, multi-user literature management, acquisition and reading server inspired by the *Arr ecosystem. It focuses on serialized and independently published fiction, including works that are still being written, while leaving room for traditional ebooks.
@@ -55,8 +64,8 @@ Expand **Settings** in the sidebar to open **Sources** or **Inference**. Use
 
 **Settings → Sources** manages source instances in SQLite. A source provider
 describes a publication platform and its planned capabilities. A source instance
-holds a display name, an enabled preference, a future search inclusion
-preference and platform settings. Multiple instances may share one provider.
+holds a display name, enabled and search inclusion preferences, and platform
+settings. Multiple instances may share one provider.
 
 Archive of Our Own and Royal Road can be enabled in settings and are planned
 to use native parsing. Reddit can be saved as a disabled draft until an LLM
@@ -66,9 +75,25 @@ a bare name or an `r/` or `/r/` prefix and store the name alone. The optional
 story flair filter belongs to the instance.
 
 **Library → Add to Library** provides From URL and Search tabs. The URL field
-validates HTTP(S) syntax locally. The Search tab lists saved instances with
-enabled and search inclusion preferences and valid search settings. Provider
-adapters, acquisition, search and parser profiles are planned for later milestones.
+validates HTTP(S) syntax locally. The Search tab checks which saved instances
+can run searches. Enable Search in source settings expresses a preference and
+actual search also requires an operational adapter.
+
+The discovery contract is `POST /api/v1/search` with a title `query`, optional
+`sourceInstanceIds`, relevance order, an optional `limit` of 1–40 and a `page` of 1–25. Responses
+carry transient result groups, per-source statuses and `nextPage` when available. Candidate selection
+stays in the dialog until an import workflow exists.
+
+Royal Road title discovery uses one bounded HTTPS request per search page for
+the selected Royal Road instances. Enable the instance and **Enable Search**
+under **Settings → Sources**, then submit a title in **Library → Add to Library
+→ Search**. During development, the transport and parser are verified with local
+HTML fixtures. Live automated verification requires express permission.
+Provider acquisition and parser profiles remain future work.
+
+Run `ctest --test-dir build/debug -R '^Search$' --output-on-failure` for the
+fixture-backed discovery API and `node --test Web/tests/publicationDisplay.test.mjs`
+for candidate selection defaults and page-count labels.
 
 The configuration API exposes provider descriptors at
 `GET /api/v1/providers/sources` and instance list and create operations at

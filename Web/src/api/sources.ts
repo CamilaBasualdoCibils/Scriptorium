@@ -11,6 +11,7 @@ export interface SourceProvider {
   searchRequiresSubreddit: boolean;
   requiresLlmParser: boolean;
   implemented: boolean;
+  searchImplemented: boolean;
 }
 
 export interface SourceSettings {
@@ -25,6 +26,7 @@ export interface SourceInstance extends SourceSettings {
   id: string;
   parserProfileId: string | null;
   acquisitionReady: boolean;
+  searchAvailability: "available" | "disabled" | "not_implemented";
   eligibleForFutureSearch: boolean;
 }
 

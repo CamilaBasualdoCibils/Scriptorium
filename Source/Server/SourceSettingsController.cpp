@@ -1,4 +1,5 @@
 #include "SourceSettingsController.h"
+#include "Discovery/Search.h"
 
 #include "Providers/SourceProviderRegistry.h"
 #include "Settings/SourceSettingsService.h"
@@ -40,6 +41,7 @@ Json::Value Providers()
         provider["searchRequiresSubreddit"] = descriptor.searchScope == SourceSearchScope::Subreddit;
         provider["requiresLlmParser"] = descriptor.requiresLlmParser;
         provider["implemented"] = descriptor.implemented;
+        provider["searchImplemented"] = descriptor.searchImplemented;
         providers.append(std::move(provider));
     }
     return providers;
@@ -63,6 +65,7 @@ Json::Value Serialize(const SourceInstance& source)
     }
     body["parserProfileId"] = source.parserProfileId ? Json::Value(*source.parserProfileId) : Json::Value{};
     body["acquisitionReady"] = false;
+    body["searchAvailability"] = std::string(SearchAvailabilityCode(GetSearchAvailability(source)));
     body["eligibleForFutureSearch"] = settings.enabled && settings.searchable &&
         provider.searchScope != SourceSearchScope::None &&
         (provider.searchScope != SourceSearchScope::Subreddit || !settings.subreddit.empty());

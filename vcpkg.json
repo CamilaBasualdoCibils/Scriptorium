@@ -18,6 +18,7 @@
         "spdlog"
       ]
     },
+    { "name": "libxml2", "default-features": false },
     "openssl"
   ]
 }

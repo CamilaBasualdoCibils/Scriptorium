@@ -6,6 +6,8 @@
 #include "Persistence/ContentStore/FilesystemContentStore.h"
 #include "Persistence/DatabaseService.h"
 #include "Server/SourceSettingsController.h"
+#include "Server/SearchController.h"
+#include "Providers/RoyalRoad/RoyalRoadSearch.h"
 #include "Server/InferenceSettingsController.h"
 
 #include <cstdlib>
@@ -108,6 +110,7 @@ int Run(int argc, char** argv)
     TemporaryDirectory temporaryDirectory(config.cachePath);
     DatabaseService database(config.database.path);
     const SourceSettingsController sourceSettings(database.Client());
+    const SearchController search(database.Client(), {{"royalroad", MakeRoyalRoadSearch(MakeRoyalRoadHttpTransport())}});
     const InferenceSettingsController inferenceSettings(database.Client());
     spdlog::info("Filesystem content store: {}; cache: {}", config.contentStore.path.string(), config.cachePath.string());
     auto& app = drogon::app();
@@ -128,13 +131,14 @@ int Run(int argc, char** argv)
     // Reserve the entire API namespace before Drogon can attempt static serving.
     // When running API-only, prevent its default document root from serving files.
     app.registerPreRoutingAdvice(
-        [hasFrontend, &sourceSettings, &inferenceSettings](const drogon::HttpRequestPtr& request,
+        [hasFrontend, &sourceSettings, &inferenceSettings, &search](const drogon::HttpRequestPtr& request,
                       drogon::AdviceCallback&& respond, drogon::AdviceChainCallback&& next)
         {
             const auto& path = request->path();
             if (IsApi(path))
             {
                 if (sourceSettings.Handle(request, respond)) return;
+                if (path == "/api/v1/search") return search.Handle(request, respond);
                 if (path == "/api/v1/settings/inference") return inferenceSettings.Handle(request, respond);
                 if (path != "/api/v1/health")
                     return respond(Error(drogon::k404NotFound, true));

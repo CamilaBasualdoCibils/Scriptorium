@@ -1,0 +1,140 @@
+import { Alert, Button, Group, Loader, MultiSelect, ScrollArea, Stack, Text, TextInput } from '@mantine/core';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent } from 'react';
+import { requestError } from '../../api/request';
+import { searchWorks } from '../../api/search';
+import type { SearchResponse, SearchResultGroup } from '../../api/search';
+import { listSources } from '../../api/sources';
+import type { SourceInstance } from '../../api/sources';
+import { PublicationSelection, SearchResults } from './SearchResults';
+import { initialPublicationSelection } from './publicationDisplay';
+
+export default function SearchWorksTab({ active }: { active: boolean }) {
+  const [query, setQuery] = useState('');
+  const [sourceIds, setSourceIds] = useState<string[]>([]);
+  const [sources, setSources] = useState<SourceInstance[]>();
+  const [sourceError, setSourceError] = useState('');
+  const [sourceAttempt, setSourceAttempt] = useState(0);
+  const [response, setResponse] = useState<SearchResponse>();
+  const [submitted, setSubmitted] = useState<{ title: string; sources: string[]; page: number }>();
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [preview, setPreview] = useState<SearchResultGroup>();
+  const [selections, setSelections] = useState<Record<string, string[]>>({});
+  const request = useRef<AbortController | null>(null);
+  const eligible = sources?.filter((source) => source.searchAvailability === 'available') ?? [];
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    listSources(controller.signal).then((entries) => {
+      if (controller.signal.aborted) return;
+      setSources(entries);
+      setSourceIds((current) => current.filter((id) =>
+        entries.some((entry) => entry.id === id && entry.searchAvailability === 'available')));
+    }).catch((failure) => {
+      if (!controller.signal.aborted) setSourceError(requestError(failure));
+    });
+    return () => controller.abort();
+  }, [active, sourceAttempt]);
+
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!eligible.length) return;
+    const title = query.trim();
+    if (!title || new TextEncoder().encode(title).length > 300) {
+      request.current?.abort();
+      setLoading(false);
+      setResponse(undefined);
+      setSubmitted(undefined);
+      setError('Enter a title query of at most 300 UTF-8 bytes.');
+      return;
+    }
+    void runSearch(title, sourceIds, 1);
+  }
+
+  async function runSearch(title: string, sources: string[], page: number) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setSubmitted({ title, sources, page });
+    setLoading(true);
+    setResponse(undefined);
+    setError('');
+    setSelections({});
+    try {
+      const next = await searchWorks(title, sources, page, controller.signal);
+      if (!controller.signal.aborted) setResponse(next);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(requestError(failure));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <ScrollArea.Autosize mah="min(62dvh, 640px)" type="auto" offsetScrollbars>
+      {preview ? (
+        <PublicationSelection result={preview}
+          selected={selections[preview.transientResultId] ?? initialPublicationSelection(preview.publications)}
+          onChange={(selection) => setSelections((current) => ({ ...current, [preview.transientResultId]: selection }))}
+          onBack={() => setPreview(undefined)} />
+      ) : (
+        <Stack>
+          <form onSubmit={submit}>
+            <Stack gap="xs">
+              <TextInput label="Search by title" type="search" required maxLength={300} value={query}
+                onChange={(event) => setQuery(event.currentTarget.value)} />
+              <Group align="end">
+                <MultiSelect label="Sources" placeholder={eligible.length ? 'All eligible sources' : 'No eligible sources'}
+                  style={{ flex: 1 }} disabled={!eligible.length} value={sourceIds} onChange={setSourceIds}
+                  data={eligible.map(({ name, id }) => ({ label: name, value: id }))} />
+                <Button type="submit" disabled={!eligible.length}>Search</Button>
+              </Group>
+            </Stack>
+          </form>
+          {active && !sources && !sourceError && <Loader size="sm" aria-label="Loading sources" />}
+          {sourceError && <Alert color="red" role="alert">
+            <Group justify="space-between">
+              <Text size="sm">{sourceError}</Text>
+              <Button size="xs" variant="light" onClick={() => {
+                setSourceError('');
+                setSourceAttempt((attempt) => attempt + 1);
+              }}>Retry loading sources</Button>
+            </Group>
+          </Alert>}
+          {!sourceError && sources && !eligible.length && (
+            <Alert color="yellow" title="Search unavailable">
+              Enable a Royal Road source and its Enable Search setting to search.
+            </Alert>
+          )}
+          {loading && <Loader size="sm" aria-label="Searching sources" />}
+          {error && <Alert color="red" role="alert">{error}</Alert>}
+          {response?.sourceStatuses.map((status) => {
+            if (status.status === 'success' || status.status === 'empty') return null;
+            return <Alert key={status.sourceInstanceId} color="yellow" title={status.sourceName}>
+              {status.message ?? 'This source could not run the search.'}
+            </Alert>;
+          })}
+          {response?.results.length === 0 && response.sourceStatuses.some(({ status }) => status === 'empty' || status === 'success') &&
+            <Text c="dimmed" role="status">No matching publications.</Text>}
+          {response?.message && <Text c="dimmed" role="status">{response.message}</Text>}
+          {response && <SearchResults results={response.results} onSelect={setPreview} />}
+          {submitted && (error || response?.sourceStatuses.some(({ status }) => status === 'failed')) && !loading && (
+            <Group><Button variant="light" onClick={() => void runSearch(submitted.title, submitted.sources, submitted.page)}>Retry search</Button></Group>
+          )}
+          {submitted && response && (submitted.page > 1 || response.nextPage) && (
+            <Group justify="flex-end">
+              <Button variant="default" disabled={submitted.page <= 1}
+                onClick={() => void runSearch(submitted.title, submitted.sources, submitted.page - 1)}>Previous page</Button>
+              {response.nextPage && <Button variant="light"
+                onClick={() => void runSearch(submitted.title, submitted.sources, submitted.page + 1)}>Next page</Button>}
+            </Group>
+          )}
+        </Stack>
+      )}
+    </ScrollArea.Autosize>
+  );
+}

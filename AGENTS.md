@@ -38,7 +38,7 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 - A source provider describes one publication platform. A source instance stores installation-wide preferences and platform settings. Allow multiple instances per provider and keep descriptor capabilities separate from runtime readiness.
 - Persist source instances through the SQLite repository and versioned API. Keep provider setting validation on the backend, and keep enabled and search inclusion preferences independent.
-- A search-included Reddit draft requires one subreddit. Store the bare subreddit name and keep Reddit instances disabled until a real parser profile can be configured. URL import and search remain UI shells.
+- A search-included Reddit draft requires one subreddit. Store the bare subreddit name and keep Reddit instances disabled until a real parser profile can be configured. URL import remains a UI shell. Discovery reports actual provider availability separately from search preferences.
 
 - Use the shared settings save and navigation warning UI on settings pages. Inference settings store external server configurations. The enabled flag is a preference and does not establish connectivity.
 
