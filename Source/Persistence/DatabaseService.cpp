@@ -1,4 +1,6 @@
 #include "DatabaseService.h"
+#include "Migrations/SourceInstances.h"
+#include "Migrations/InferenceProviders.h"
 
 #include <spdlog/spdlog.h>
 
@@ -23,7 +25,7 @@ constexpr std::string_view MigrationTable =
     "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 
 const std::array InitialMigrations{
-    Migration{1, {}}
+    Migration{1, {}}, SourceInstancesMigration, InferenceProvidersMigration
 };
 
 std::string ConnectionInfo(const std::filesystem::path& path)
@@ -91,11 +93,16 @@ DatabaseService::DatabaseService(const std::filesystem::path& path)
     }
     catch (const std::exception& error)
     {
+        if (client_) client_->closeAll();
         throw std::runtime_error("Database initialization failed at " + path.string() + ": " + error.what());
     }
 }
 
-DatabaseService::~DatabaseService() = default;
+DatabaseService::~DatabaseService()
+{
+    // Drain the SQLite worker while this thread still owns the client.
+    client_->closeAll();
+}
 
 void DatabaseService::StartupTransaction(const std::function<void(drogon::orm::Transaction&)>& action)
 {

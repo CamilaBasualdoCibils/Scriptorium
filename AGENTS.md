@@ -34,6 +34,14 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 - Store binary content under SHA-256 IDs, never user-supplied names or paths. Reject malformed IDs, symlinks and unexpected file types; publish completed objects atomically. Do not expose the storage root through static HTTP serving.
 - Keep cache disposable and separate from persistent data. No additional storage backend until requested.
 
+## Settings
+
+- A source provider describes one publication platform. A source instance stores installation-wide preferences and platform settings. Allow multiple instances per provider and keep descriptor capabilities separate from runtime readiness.
+- Persist source instances through the SQLite repository and versioned API. Keep provider setting validation on the backend, and keep enabled and search inclusion preferences independent.
+- A search-included Reddit draft requires one subreddit. Store the bare subreddit name and keep Reddit instances disabled until a real parser profile can be configured. URL import and search remain UI shells.
+
+- Use the shared settings save and navigation warning UI on settings pages. Inference settings store external server configurations. The enabled flag is a preference and does not establish connectivity.
+
 ## Future boundaries (do not implement until requested)
 
 - Separate work identity from library membership and user-specific reading state. Do not assume that every catalog entry has local content.

@@ -6,7 +6,10 @@
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/build/debug/bin/scriptorium",
-      "args": ["--config", "${workspaceFolder}/Development/config.toml"],
+      "args": [
+        "--config",
+        "${workspaceFolder}/Development/config.toml"
+      ],
       "cwd": "${workspaceFolder}",
       "stopAtEntry": false,
       "externalConsole": false,
@@ -20,13 +23,44 @@
       "command": "npm run dev",
       "cwd": "${workspaceFolder}/Web",
       "preLaunchTask": "Scriptorium: Install Web Dependencies"
+    },
+    {
+      "name": "Scriptorium: Backend (Prepared)",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/build/debug/bin/scriptorium",
+      "args": [
+        "--config",
+        "${workspaceFolder}/Development/config.toml"
+      ],
+      "cwd": "${workspaceFolder}",
+      "stopAtEntry": false,
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "presentation": {
+        "hidden": true
+      }
+    },
+    {
+      "name": "Scriptorium: Frontend (Prepared)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm run dev",
+      "cwd": "${workspaceFolder}/Web",
+      "presentation": {
+        "hidden": true
+      }
     }
   ],
   "compounds": [
     {
       "name": "Scriptorium: Full Stack",
-      "configurations": ["Scriptorium: Backend", "Scriptorium: Frontend"],
-      "stopAll": true
+      "configurations": [
+        "Scriptorium: Backend (Prepared)",
+        "Scriptorium: Frontend (Prepared)"
+      ],
+      "stopAll": true,
+      "preLaunchTask": "Scriptorium: Prepare Full Stack"
     }
   ]
 }

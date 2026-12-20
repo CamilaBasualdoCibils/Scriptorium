@@ -1,7 +1,6 @@
 /build/
 /vcpkg_installed/
 /Web/node_modules/
-/Web/package-lock.json
 /Web/dist/
 *.gguf
 /Data/

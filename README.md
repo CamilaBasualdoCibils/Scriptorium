@@ -48,7 +48,44 @@ The first milestone is strictly a runnable application foundation: a minimal Dro
 
 TASK-002 extends this foundation with typed configuration, SQLite migrations and a filesystem content store. No catalog, authentication, scraping, AI inference, permissions or reader features are implemented. Do not include llama.cpp or other inference dependencies in the default build.
 
-See AGENTS.md for engineering conventions and TASK-001.md for the initial implementation brief.
+### Settings and Add to Library
+
+Expand **Settings** in the sidebar to open **Sources** or **Inference**. Use
+**Save** on each page to apply changes. Navigation warns before discarding edits.
+
+**Settings → Sources** manages source instances in SQLite. A source provider
+describes a publication platform and its planned capabilities. A source instance
+holds a display name, an enabled preference, a future search inclusion
+preference and platform settings. Multiple instances may share one provider.
+
+Archive of Our Own and Royal Road can be enabled in settings and are planned
+to use native parsing. Reddit can be saved as a disabled draft until an LLM
+parser profile is available. A Reddit draft needs one subreddit for future
+search inclusion. URL-only drafts may leave it blank. Subreddit settings accept
+a bare name or an `r/` or `/r/` prefix and store the name alone. The optional
+story flair filter belongs to the instance.
+
+**Library → Add to Library** provides From URL and Search tabs. The URL field
+validates HTTP(S) syntax locally. The Search tab lists saved instances with
+enabled and search inclusion preferences and valid search settings. Provider
+adapters, acquisition, search and parser profiles are planned for later milestones.
+
+The configuration API exposes provider descriptors at
+`GET /api/v1/providers/sources` and instance list and create operations at
+`/api/v1/sources`. Use `GET`, `PUT` and `DELETE` at `/api/v1/sources/{id}`
+for an individual instance. Create and update accept `providerType`, `name`,
+`enabled`, `searchable` and `configuration`. Instance IDs are decimal strings.
+Readiness and future search eligibility are returned separately from the saved
+preferences. Settings are installation-wide until workspace ownership is added.
+
+**Settings → Inference** saves external Ollama, llama.cpp and OpenAI-compatible
+server configurations in SQLite. Each provider has a name, endpoint, timeout,
+concurrency limit and enabled preference. The settings API uses
+`GET` and `PUT /api/v1/settings/inference` and requires the current revision on
+save. Connection checks, credentials, model discovery, inference execution and
+parser profiles are reserved for later milestones.
+
+See AGENTS.md for engineering conventions.
 
 ## Development setup
 
@@ -68,17 +105,8 @@ Keep the vcpkg checkout outside this repository. The baseline in `vcpkg.json`
 is also the revision used in Docker. Native packages are installed automatically
 by CMake in the corresponding build directory.
 
-The frontend requires a package lockfile. If it is absent, the VS Code frontend
-dependency task and CMake web target now bootstrap it automatically using npm.
-The first resolution requires network access to the npm registry. You may also
-generate it manually from the repository root:
-
-```sh
-npm --prefix Web install --package-lock-only
-```
-
-Commit the generated `Web/package-lock.json`. Subsequent builds use `npm ci` (not
-`npm install`) for repeatable installations.
+The frontend uses the checked-in `Web/package-lock.json` and `npm ci` for
+reproducible installations.
 
 ### Native development
 
@@ -120,9 +148,11 @@ the frontend terminal. Ensure GDB, CMake, Ninja, Node/npm and `VCPKG_ROOT` are
 available in the environment from which VS Code is launched.
 
 Open the repository, press Ctrl+Shift+D, and select **Scriptorium: Full Stack**.
-The compound configures/builds the Debug executable once, installs web dependencies
-using npm ci (generating the lockfile first if missing), and runs the backend
-under GDB and Vite in separate debug sessions. GDB passes --config Development/config.toml and uses the repository root as its cwd.
+The compound first configures and builds the Debug executable, then installs web
+dependencies using npm ci (generating the lockfile first if missing). Only after
+both tasks succeed does it launch the backend under GDB and Vite in separate
+debug sessions. The standalone Backend and Frontend configurations retain their
+own preparation tasks; the compound uses prepared variants to avoid duplicate work. GDB passes --config Development/config.toml and uses the repository root as its cwd.
 Open <http://localhost:5173> manually. The Debug backend may report that its
 production frontend is missing; this is normal when Vite serves the frontend. Set a breakpoint in the health handler in
 `Source/Main.cpp` and refresh or wait for a health poll to hit it. Editing a React
@@ -144,7 +174,7 @@ at `build/release/share/scriptorium/web/`. Install copies them beside the
 executable's installation tree under `share/scriptorium/web/`. For Debug, the
 production frontend build is optional: `cmake --build --preset debug --target web`.
 
-Open <http://localhost:8787> for production. The four frontend routes support
+Open <http://localhost:8787> for production. Registered frontend routes support
 direct navigation and browser history. Unknown API paths return JSON errors;
 missing static assets and unknown frontend routes return 404.
 
@@ -191,9 +221,9 @@ the database's WAL sidecar if copying a live database; use SQLite-aware backups.
 The filesystem stores immutable binary objects at
 `<content_store.path>/content/<first-two-hex>/<next-two-hex>/<sha256>`.
 Objects are addressed by their SHA-256, not uploaded filenames. Cache is
-disposable and separate from persistent database and binary objects. The only
-database schema is the versioned migration bookkeeping table; feature schemas
-are not yet implemented. Neither storage root is exposed through static HTTP.
+disposable and separate from the persistent database and binary objects. The
+database tracks applied migrations and stores source instances and inference settings. Neither storage
+root is exposed through static HTTP.
 
 Debug permits absent web assets and runs API-only for Vite. Release fails
 startup if frontend assets are missing. For non-root local runs, use the

@@ -85,6 +85,15 @@
       "presentation": {
         "panel": "dedicated"
       }
+    },
+    {
+      "label": "Scriptorium: Prepare Full Stack",
+      "dependsOn": [
+        "Scriptorium: Build Backend",
+        "Scriptorium: Install Web Dependencies"
+      ],
+      "dependsOrder": "sequence",
+      "problemMatcher": []
     }
   ]
 }

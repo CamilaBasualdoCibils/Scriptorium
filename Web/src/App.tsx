@@ -1,18 +1,31 @@
 import { AppShell, Burger, Group, NavLink, Stack, Text, Title } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
-import { NavLink as RouterNavLink, Route, Routes, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
+import { NavLink as RouterNavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
+import LibraryPage from './pages/LibraryPage';
+import InferencePage from './pages/Settings/Inference/InferencePage';
+import SourcesPage from './pages/Settings/Sources/SourcesPage';
+
+const settingsNavigation = [
+  { label: 'Sources', path: '/settings/sources' },
+  { label: 'Inference', path: '/settings/inference' },
+];
 
 const navigation = [
   { label: 'Dashboard', path: '/' },
   { label: 'Library', path: '/library' },
   { label: 'Activity', path: '/activity' },
-  { label: 'Settings', path: '/settings' },
 ] as const;
 
 export default function App() {
   const [opened, { toggle, close }] = useDisclosure(false);
   const { pathname } = useLocation();
+  const [settingsOpen, { open: openSettings, toggle: toggleSettings }] = useDisclosure(pathname.startsWith('/settings/'));
+
+  useEffect(() => {
+    if (pathname.startsWith('/settings/')) openSettings();
+  }, [pathname, openSettings]);
 
   return (
     <AppShell
@@ -33,14 +46,23 @@ export default function App() {
             <NavLink key={path} component={RouterNavLink} to={path} end
               label={label} active={(pathname.replace(/\/$/, '') || '/') === path} onClick={close} />
           ))}
+          <NavLink component="button" type="button" label="Settings" opened={settingsOpen}
+            onChange={toggleSettings} aria-expanded={settingsOpen} active={pathname.startsWith('/settings/')}>
+            {settingsNavigation.map(({ label, path }) => (
+              <NavLink key={path} component={RouterNavLink} to={path} end label={label}
+                active={pathname.replace(/\/$/, "") === path} onClick={close} />
+            ))}
+          </NavLink>
         </Stack>
       </AppShell.Navbar>
       <AppShell.Main>
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          {navigation.slice(1).map(({ label, path }) => (
-            <Route key={path} path={path} element={<Title order={1}>{label}</Title>} />
-          ))}
+          <Route path="/library" element={<LibraryPage />} />
+          <Route path="/activity" element={<Title order={1}>Activity</Title>} />
+          <Route path="/settings" element={<Navigate replace to="/settings/sources" />} />
+          <Route path="/settings/sources" element={<SourcesPage />} />
+          <Route path="/settings/inference" element={<InferencePage />} />
           <Route path="*" element={<Title order={1}>Page not found</Title>} />
         </Routes>
       </AppShell.Main>

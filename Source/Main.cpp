@@ -5,6 +5,8 @@
 #include "Configuration.h"
 #include "Persistence/ContentStore/FilesystemContentStore.h"
 #include "Persistence/DatabaseService.h"
+#include "Server/SourceSettingsController.h"
+#include "Server/InferenceSettingsController.h"
 
 #include <cstdlib>
 #include <cstdint>
@@ -56,7 +58,8 @@ bool IsFrontendRoute(std::string_view path)
     // Missing files, including extensionless assets, must remain 404s.
     if (path.size() > 1 && path.ends_with('/'))
         path.remove_suffix(1);
-    return path == "/" || path == "/library" || path == "/activity" || path == "/settings";
+    return path == "/" || path == "/library" || path == "/activity" || path == "/settings" ||
+           path == "/settings/sources" || path == "/settings/inference";
 }
 
 drogon::HttpResponsePtr Error(drogon::HttpStatusCode status, bool api)
@@ -104,6 +107,8 @@ int Run(int argc, char** argv)
     FilesystemContentStore contentStore(config.contentStore.path);
     TemporaryDirectory temporaryDirectory(config.cachePath);
     DatabaseService database(config.database.path);
+    const SourceSettingsController sourceSettings(database.Client());
+    const InferenceSettingsController inferenceSettings(database.Client());
     spdlog::info("Filesystem content store: {}; cache: {}", config.contentStore.path.string(), config.cachePath.string());
     auto& app = drogon::app();
     app.setUploadPath(temporaryDirectory.Path().string());
@@ -123,12 +128,14 @@ int Run(int argc, char** argv)
     // Reserve the entire API namespace before Drogon can attempt static serving.
     // When running API-only, prevent its default document root from serving files.
     app.registerPreRoutingAdvice(
-        [hasFrontend](const drogon::HttpRequestPtr& request,
+        [hasFrontend, &sourceSettings, &inferenceSettings](const drogon::HttpRequestPtr& request,
                       drogon::AdviceCallback&& respond, drogon::AdviceChainCallback&& next)
         {
             const auto& path = request->path();
             if (IsApi(path))
             {
+                if (sourceSettings.Handle(request, respond)) return;
+                if (path == "/api/v1/settings/inference") return inferenceSettings.Handle(request, respond);
                 if (path != "/api/v1/health")
                     return respond(Error(drogon::k404NotFound, true));
                 if (request->method() != drogon::Get)
