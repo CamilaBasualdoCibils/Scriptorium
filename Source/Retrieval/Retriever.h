@@ -1,14 +1,18 @@
 #pragma once
 
+#include "PageReadiness.h"
+
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <variant>
 #include <vector>
+#include <utility>
 
 namespace Scriptorium {
 
@@ -16,7 +20,7 @@ using Headers = std::vector<std::pair<std::string, std::string>>;
 enum class RetrievalCode {
     InvalidRequest, UnsupportedCapability, Unavailable, DnsFailure, ConnectionFailure, TlsFailure,
     Timeout, Cancelled, AuthenticationRequired, AccessDenied, RateLimited, VerificationRequired,
-    NotFound, UnexpectedHttpStatus, ResponseTooLarge, InvalidResponse, RequestBudgetExceeded
+    NotFound, UnexpectedHttpStatus, ResponseTooLarge, InvalidResponse, RequestBudgetExceeded, JavaScriptRequired
 };
 
 struct RetrieverError {
@@ -26,6 +30,20 @@ struct RetrieverError {
     std::optional<std::chrono::seconds> retryAfter;
     std::error_code underlying;
 };
+
+// Carries a typed provider-level retrieval failure through asynchronous discovery.
+class RetrieverFailure : public std::runtime_error {
+public:
+    explicit RetrieverFailure(RetrieverError error)
+        : std::runtime_error(error.message), error_(std::move(error)) {}
+    const RetrieverError& Error() const noexcept { return error_; }
+private:
+    RetrieverError error_;
+};
+
+std::string_view RetrievalCodeName(RetrievalCode code);
+
+struct RetrieverResponse;
 
 struct RetrieverRequest {
     std::string url;
@@ -37,6 +55,9 @@ struct RetrieverRequest {
     std::size_t maxBytes{2 * 1024 * 1024};
     unsigned maxRequests{3};
     bool revalidate{};
+    std::function<std::optional<RetrieverError>(const RetrieverResponse&)> inspectDocument;
+    std::optional<PageReadinessPolicy> readiness;
+    bool requireRenderedDom{};
 };
 
 struct RetrieverResponse {
@@ -45,10 +66,27 @@ struct RetrieverResponse {
     std::string body;
     std::string effectiveUrl;
     std::chrono::milliseconds elapsed{};
+    std::optional<std::string> renderedHtml;
+    unsigned requestsUsed{1};
 };
 
 using RetrieverResult = std::variant<RetrieverResponse, RetrieverError>;
 using Retrieve = std::function<RetrieverResult(const RetrieverRequest&)>;
+
+class IRetriever {
+public:
+    virtual ~IRetriever() = default;
+    virtual RetrieverResult Retrieve(const RetrieverRequest&) const = 0;
+};
+
+struct RetrievalRequirements {
+    bool http{true};
+    bool authenticatedHttp{};
+    bool javascript{};
+    bool renderedDom{};
+    bool sessions{};
+    bool pageReadiness{};
+};
 
 struct RetrieverDescriptor {
     std::string_view id;
@@ -56,9 +94,22 @@ struct RetrieverDescriptor {
     bool available;
     bool http;
     bool sessions;
+    std::string_view category{"HTTP"};
+    bool authenticatedHttp{};
+    bool javascript{};
+    bool renderedDom{};
+    bool pageReadiness{};
+
+    constexpr bool Supports(const RetrievalRequirements& required) const
+    {
+        return (!required.http || http) && (!required.authenticatedHttp || authenticatedHttp) &&
+            (!required.javascript || javascript) && (!required.renderedDom || renderedDom) &&
+            (!required.sessions || sessions) && (!required.pageReadiness || pageReadiness);
+    }
 };
 
 const std::vector<RetrieverDescriptor>& Retrievers();
+const RetrieverDescriptor* FindRetriever(std::string_view id);
 bool RetrieverAvailable(std::string_view id);
 Retrieve MakeRetriever(std::string_view id);
 Retrieve MakeCurlBackend(bool impersonate, bool allowLoopbackFixtures);

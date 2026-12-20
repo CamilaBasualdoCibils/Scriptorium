@@ -125,6 +125,26 @@ void Run(const std::filesystem::path& root)
     finishRoyalRoad(parsed, {});
     Require(completed, "Search did not finish after all providers responded");
 
+    ProviderSearchOperations typedFailure{
+        {"royalroad", [parsed](const SearchRequest&, ProviderSearchCompletion complete) {
+            complete(parsed, {});
+        }},
+        {"ao3", [](const SearchRequest&, ProviderSearchCompletion complete) {
+            ProviderSearchPage failure;
+            failure.warning = "Verification interstitial";
+            failure.errorCode = "verification_required";
+            complete(std::move(failure), {});
+        }},
+    };
+    auto typedSources = resolved;
+    typedSources.sourceStatuses.push_back({2, "AO3 Fixture", "available", {}, "ao3"});
+    RunSearch(request, std::move(typedSources), typedFailure, [](SearchResponse response) {
+        Require(response.results.size() == 3 && response.sourceStatuses[0].status == "success" &&
+            response.sourceStatuses[1].status == "failed" &&
+            response.sourceStatuses[1].errorCode == "verification_required",
+            "Typed source error discarded successful results or appeared as empty");
+    });
+
     TemporaryDirectory directory;
     DatabaseService database(directory.Path() / "search.db");
     database.Client().execSqlSync(

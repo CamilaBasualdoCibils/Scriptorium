@@ -44,7 +44,9 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 - Reddit discovery uses the selected Public Web or Official API mode, with API credentials required only in Official API mode, and one explicit Searching permission on an eligible loopback Ollama provider. Keep model tools scoped to previously observed post metadata. Do not request Reddit prose or comments for discovery. Cross-provider title and author matching is provisional.
 
+- Keep access method requirements in the provider descriptor. Validate them against advertised retriever capabilities before saving or running a search. Keep page readiness rules out of user-editable settings.
 - Source network requests use the selected retriever through the discovery coordinator. Preserve typed failures, credential separation, and authorization requirements across access methods.
+- Classify platform verification pages in the source parser and surface a typed per-source failure. Never include raw challenge HTML or token values in diagnostics.
 
 ## Future boundaries (do not implement until requested)
 
@@ -62,3 +64,6 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 - Do not hardcode user-specific paths, passwords or tokens.
 - Validate actual behavior before declaring a task complete. Report commands, results and any unverified steps or blockers; never claim a build or health check ran if it did not.
 - Keep changes scoped, readable and easy to extend. Do not rewrite unrelated files.
+
+- Keep story verification scoped to a discovered publication. Validate evidence against actual retrieved body blocks and report only identity, classification, and length in diagnostics.
+- Use the pinned official CEF binaries for Chromium. Use CEF native networking for Chromium, keep browser network access isolated, and preserve raw HTTP metadata and body separately from the DOM. Keep Chromium’s renderer sandbox enabled.

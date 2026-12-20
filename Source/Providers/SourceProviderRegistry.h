@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Retrieval/Retriever.h"
+
 #include <array>
 #include <string_view>
 
@@ -15,6 +17,14 @@ struct SourceProviderDescriptor {
   bool requiresLlmParser;
   bool implemented;
   bool searchImplemented;
+  std::optional<RetrievalRequirements> officialApi;
+
+  std::optional<RetrievalRequirements> Requirements(std::string_view accessMethod) const
+  {
+    if (accessMethod == "public_web") return RetrievalRequirements{};
+    if (accessMethod == "official_api") return officialApi;
+    return std::nullopt;
+  }
 };
 
 inline constexpr std::array SourceProviders{
@@ -23,7 +33,7 @@ inline constexpr std::array SourceProviders{
     SourceProviderDescriptor{"royalroad", "Royal Road", true,
                              SourceSearchScope::Platform, false, false, true},
     SourceProviderDescriptor{"reddit", "Reddit", true,
-                             SourceSearchScope::Subreddit, true, false, true},
+                             SourceSearchScope::Subreddit, true, false, true, RetrievalRequirements{.authenticatedHttp = true}},
 };
 
 inline const SourceProviderDescriptor *

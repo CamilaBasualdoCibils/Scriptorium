@@ -166,6 +166,7 @@ Json::Value Serialize(const SearchResponse& response)
         value["sourceName"] = status.name;
         value["providerType"] = status.providerType;
         value["status"] = status.status;
+        if (!status.errorCode.empty()) value["errorCode"] = status.errorCode;
         if (!status.message.empty()) value["message"] = status.message;
         body["sourceStatuses"].append(std::move(value));
     }

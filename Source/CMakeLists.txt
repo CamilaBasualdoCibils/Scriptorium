@@ -20,6 +20,7 @@ target_link_libraries(scriptorium_storage
 add_library(scriptorium_discovery STATIC
     Discovery/Search.cpp
     Retrieval/Retriever.cpp
+    Retrieval/Chromium/ChromiumRetriever.cpp
     Retrieval/CurlRetriever.cpp
     Retrieval/CurlImpersonateRetriever.cpp
     Retrieval/RetrieverWire.cpp
@@ -27,6 +28,7 @@ add_library(scriptorium_discovery STATIC
     Inference/OllamaSearch.cpp
     Providers/Reddit/RedditTransport.cpp
     Providers/Reddit/RedditWebParser.cpp
+    Providers/Reddit/RedditStory.cpp
     Providers/Reddit/RedditSearch.cpp
     Providers/Reddit/RedditDiscovery.cpp
     Providers/RoyalRoad/RoyalRoadSearchParser.cpp
@@ -34,6 +36,14 @@ add_library(scriptorium_discovery STATIC
 )
 target_include_directories(scriptorium_discovery PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(scriptorium_discovery PUBLIC Drogon::Drogon spdlog::spdlog PRIVATE LibXml2::LibXml2 CURL::libcurl)
+
+if(TARGET scriptorium_chromium)
+    add_dependencies(scriptorium_discovery scriptorium_chromium)
+    target_compile_definitions(scriptorium_discovery PRIVATE
+        SCRIPTORIUM_CHROMIUM
+        SCRIPTORIUM_CHROMIUM_BUILD="${SCRIPTORIUM_CHROMIUM_DIR}/scriptorium_chromium"
+        SCRIPTORIUM_CHROMIUM_INSTALL="${CMAKE_INSTALL_LIBEXECDIR}/scriptorium/chromium/scriptorium_chromium")
+endif()
 
 add_executable(scriptorium Main.cpp Server/SourceSettingsController.cpp Settings/SourceSettingsService.cpp
     Server/InferenceSettingsController.cpp Settings/InferenceProviderSettings.cpp Server/SearchController.cpp)

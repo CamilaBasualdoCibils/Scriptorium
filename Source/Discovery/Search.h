@@ -84,6 +84,7 @@ struct SearchSourceStatus {
     std::string flair;
     std::string retriever{"curl"};
     std::string accessMethod{"public_web"};
+    std::string errorCode;
 };
 
 struct SearchResponse {
@@ -97,6 +98,7 @@ struct ProviderSearchPage {
     bool hasNextPage{};
     std::string warning;
     bool blocked{};
+    std::string errorCode;
 };
 
 using ProviderSearchCompletion = std::function<void(std::optional<ProviderSearchPage>, std::string)>;

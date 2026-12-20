@@ -12,6 +12,7 @@ export interface SourceProvider {
   requiresLlmParser: boolean;
   implemented: boolean;
   searchImplemented: boolean;
+  compatibleRetrievers: Record<string, string[]>;
 }
 
 export interface SourceSettings {
@@ -54,6 +55,7 @@ export const deleteSource = (id: string) =>
   request<void>(`${sourcesPath}/${id}`, { method: 'DELETE' });
 
 export interface Retriever {
+  category: string;
   id: string;
   name: string;
   available: boolean;

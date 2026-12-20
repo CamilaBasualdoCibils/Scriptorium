@@ -42,6 +42,15 @@ Json::Value Providers()
         provider["requiresLlmParser"] = descriptor.requiresLlmParser;
         provider["implemented"] = descriptor.implemented;
         provider["searchImplemented"] = descriptor.searchImplemented;
+        for (const auto* mode : {"public_web", "official_api"})
+        {
+            const auto requirements = descriptor.Requirements(mode);
+            if (!requirements) continue;
+            Json::Value compatible(Json::arrayValue);
+            for (const auto& retriever : Retrievers())
+                if (retriever.Supports(*requirements)) compatible.append(std::string(retriever.id));
+            provider["compatibleRetrievers"][mode] = std::move(compatible);
+        }
         providers.append(std::move(provider));
     }
     return providers;
@@ -79,6 +88,10 @@ SourceSettings ParseSettings(const HttpRequestPtr& request)
     const auto body = request->getJsonObject();
     if (!body || !body->isObject()) throw std::invalid_argument("Expected a source settings object.");
     const auto& fields = std::as_const(*body);
+    for (const auto& key : fields.getMemberNames())
+        if (key != "providerType" && key != "name" && key != "enabled" && key != "searchable" &&
+            key != "configuration" && key != "parserProfileId" && key != "retriever" && key != "accessMethod")
+            throw std::invalid_argument("Unknown source settings field.");
     if (!fields["providerType"].isString() ||
         !fields["name"].isString() || !fields["enabled"].isBool() || !fields["searchable"].isBool())
         throw std::invalid_argument("Expected providerType and name strings and enabled and searchable booleans.");

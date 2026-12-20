@@ -53,10 +53,14 @@ void ValidateSourceSettings(SourceSettings& settings)
 {
     const auto* provider = FindSourceProvider(settings.providerType);
     if (!provider) throw std::invalid_argument("Unknown source provider.");
-    if (settings.retriever != "curl" && settings.retriever != "curl-impersonate")
-        throw std::invalid_argument("Unknown retriever.");
-    if (settings.accessMethod != "public_web" && (settings.providerType != "reddit" || settings.accessMethod != "official_api"))
-        throw std::invalid_argument("Invalid access method.");
+    const auto requirements = provider->Requirements(settings.accessMethod);
+    if (!requirements) throw std::invalid_argument("Invalid access method.");
+    const auto* retriever = FindRetriever(settings.retriever);
+    if (!retriever) throw std::invalid_argument("Unknown retriever.");
+    if (!retriever->Supports(*requirements))
+        throw std::invalid_argument("The selected retriever does not support this source access method.");
+    if (!retriever->available)
+        throw std::invalid_argument("The selected retriever is unavailable.");
     Trim(settings.name);
     if (settings.name.empty()) throw std::invalid_argument("Source name is required.");
     ValidateText(settings.name, 200, "Source name must be at most 200 UTF-8 bytes with no control characters.");

@@ -1,4 +1,5 @@
 #include "RedditSearch.h"
+#include "Retrieval/Retriever.h"
 
 #include <libxml/HTMLparser.h>
 #include <libxml/xpath.h>
@@ -72,6 +73,12 @@ std::vector<RedditPost> ParseRedditWeb(std::string_view html)
     const std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
         xmlXPathNewContext(doc.get()), xmlXPathFreeContext);
     if (!context) throw std::runtime_error("Invalid Reddit HTML context.");
+    const bool challengeForm = First(context.get(),
+        "//form[.//input[@name='solution'] and .//input[@name='js_challenge'] and .//input[@name='jsc_token']]");
+    if (challengeForm)
+        throw RetrieverFailure({RetrievalCode::VerificationRequired,
+            "Reddit search response was verification page; challenge form detected; bytes=" +
+            std::to_string(html.size()) + "."});
     const auto cards = Select(context.get(), "//shreddit-post | //article[@data-testid='post-container']");
     std::vector<RedditPost> posts;
     static const std::regex path(R"(^/r/([A-Za-z0-9_]{3,21})/comments/([a-z0-9]{1,12})(?:/[^?#]*)?$)");
@@ -134,9 +141,14 @@ std::vector<RedditPost> ParseRedditWeb(std::string_view html)
             category = "verification page";
         else if (lower.find("log in") != std::string::npos || lower.find("login") != std::string::npos)
             category = "login page";
-        throw std::runtime_error("Reddit search response was " + category + "; title=\"" +
+        auto message = "Reddit search response was " + category + "; title=\"" +
             (title.empty() ? "(missing)" : title) + "\"; result elements=" + std::to_string(count) +
-            "; usable posts=0; bytes=" + std::to_string(html.size()) + ".\n" + std::string(html));
+            "; usable posts=0; bytes=" + std::to_string(html.size()) + ".";
+        if (category == "verification page")
+            throw RetrieverFailure({RetrievalCode::VerificationRequired, std::move(message)});
+        if (category == "access restriction")
+            throw RetrieverFailure({RetrievalCode::AccessDenied, std::move(message)});
+        throw std::runtime_error(message);
     }
     return posts;
 }

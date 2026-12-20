@@ -22,9 +22,12 @@ export default function RetrieversPage() {
         <Card key={retriever.id} withBorder>
           <Group justify="space-between">
             <Title order={2} size="h4">{retriever.name}</Title>
+            <Text size="sm">{retriever.category}</Text>
             <Badge color={retriever.available ? 'blue' : 'gray'}>{retriever.available ? 'Available' : 'Unavailable'}</Badge>
           </Group>
-          <Text size="sm" c="dimmed">{retriever.available ? 'HTTP(S) requests with TLS verification and bounded response sizes.' : 'This backend is not included in the current build.'}</Text>
+          <Text size="sm" c="dimmed">{retriever.category === 'Browser'
+            ? retriever.available ? 'Renders pages and fetches same-origin resources in an isolated browser.' : 'Requires the bundled Chromium runtime and Linux namespace support.'
+            : retriever.available ? 'HTTP(S) requests with TLS verification and bounded response sizes.' : 'This backend is unavailable.' }</Text>
         </Card>
       ))}
     </Stack>

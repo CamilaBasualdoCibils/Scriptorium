@@ -11,11 +11,25 @@
 
 namespace Scriptorium {
 
+namespace {
+const char* RetrievalBlocker(const SourceSettings& settings)
+{
+    const auto* retriever = FindRetriever(settings.retriever);
+    if (!retriever || !retriever->available) return "Selected retriever is unavailable.";
+    const auto* provider = FindSourceProvider(settings.providerType);
+    const auto requirements = provider ? provider->Requirements(settings.accessMethod) : std::nullopt;
+    if (!requirements || !retriever->Supports(*requirements))
+        return "Selected retriever is incompatible with this source access method.";
+    if (settings.providerType == "reddit" && !RedditAccessConfigured(settings.accessMethod))
+        return "Reddit Official API credentials are not configured.";
+    return nullptr;
+}
+}
+
 SearchAvailability GetSearchAvailability(const SourceInstance& source)
 {
     if (!source.settings.enabled || !source.settings.searchable) return SearchAvailability::Disabled;
-    if (!RetrieverAvailable(source.settings.retriever)) return SearchAvailability::Blocked;
-    if (source.settings.providerType == "reddit" && !RedditAccessConfigured(source.settings.accessMethod)) return SearchAvailability::Blocked;
+    if (RetrievalBlocker(source.settings)) return SearchAvailability::Blocked;
     const auto* provider = FindSourceProvider(source.settings.providerType);
     if (provider && provider->searchImplemented) return SearchAvailability::Available;
     return SearchAvailability::NotImplemented;
@@ -145,7 +159,7 @@ SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<cons
         SearchSourceStatus status{source.id, source.settings.name, std::string(SearchAvailabilityCode(availability)),
             {}, source.settings.providerType, source.settings.subreddit, source.settings.flair, source.settings.retriever, source.settings.accessMethod};
         if (availability == SearchAvailability::Blocked)
-            status.message = !RetrieverAvailable(source.settings.retriever) ? "Selected retriever is unavailable." : "Reddit Official API credentials are not configured.";
+            status.message = RetrievalBlocker(source.settings);
         else if (source.settings.providerType == "reddit" && request.page != 1)
         {
             status.status = "ineligible";
@@ -187,9 +201,10 @@ struct PendingSearch {
         for (const auto statusIndex : batch.statuses)
         {
             auto& status = response.sourceStatuses[statusIndex];
-            status.status = !result ? "failed" : result->blocked ? "blocked" :
+            status.status = !result ? "failed" : !result->errorCode.empty() ? "failed" : result->blocked ? "blocked" :
                 !result->warning.empty() ? "partial" : result->hits.empty() ? "empty" : "success";
             status.message = result ? result->warning : error;
+            status.errorCode = result ? result->errorCode : "";
         }
         batch.page = std::move(result);
         if (remaining.fetch_sub(1) != 1) return;

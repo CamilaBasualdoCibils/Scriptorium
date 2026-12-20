@@ -5,6 +5,8 @@
 #include "Persistence/Migrations/SourceInstances.h"
 #include "Server/InferenceSettingsController.h"
 #include "Providers/Reddit/RedditSearch.h"
+#include "Providers/Reddit/RedditStory.h"
+#include <iostream>
 #include "TestSupport.h"
 
 #include <future>
@@ -328,6 +330,51 @@ void OllamaSmoke()
     if (failure) std::rethrow_exception(failure);
 }
 
+// Explicit opt-in, using the caller's saved Public Web source and inference settings.
+void LiveStory(std::string retriever, std::string subreddit, std::string query)
+{
+    Json::Value providers;
+    Require(Json::Reader().parse(std::cin, providers, false), "Expected configured inference providers on stdin");
+    std::string reason;
+    const auto profile = ResolveSearchModel(providers, reason);
+    Require(profile.has_value(), reason.c_str());
+    Require(RetrieverAvailable(retriever), "Saved Reddit retriever is unavailable");
+    auto* loop = drogon::app().getLoop();
+    std::exception_ptr failure;
+    std::jthread worker([&] {
+        try
+        {
+            Require(IsOllamaSearchModelReady(*profile, {}), "Configured local Ollama model is unavailable or lacks tools");
+            SearchRequest request;
+            request.retriever = retriever;
+            request.subreddit = subreddit;
+            request.query = query;
+            request.accessMethod = "public_web";
+            request.retrieve = MakeRetriever(retriever);
+            AnalysisLimits limits;
+            limits.timeout = std::chrono::seconds(std::min(120u, profile->timeoutSeconds));
+            const auto model = MakeOllamaAnalysisModel(*profile, {});
+            const auto started = AnalysisClock::now();
+            const auto page = DiscoverReddit(request, MakeRedditTransport(), model, limits);
+            Require(!page.hits.empty(), page.warning.empty() ?
+                "Reddit returned no observed publication candidates" : page.warning.c_str());
+            const auto& candidate = page.hits.front();
+            limits.timeout -= std::chrono::ceil<std::chrono::seconds>(AnalysisClock::now() - started);
+            const auto result = VerifyRedditStory(request, candidate, model, limits);
+            if (const auto* error = std::get_if<RetrieverError>(&result)) throw RetrieverFailure(*error);
+            const auto& story = std::get<StoryVerification>(result);
+            spdlog::info("{} | source=Reddit | publication={} | url={} | narrativeBytes={}",
+                story.diagnostic, candidate.externalWorkId, candidate.canonicalUrl, story.narrativeBytes);
+            Require(story.classification == StoryClassification::Story, "Live narrative verification was inconclusive");
+        }
+        catch (...) { failure = std::current_exception(); }
+        loop->queueInLoop([loop] { loop->quit(); });
+    });
+    loop->loop();
+    worker.join();
+    if (failure) std::rethrow_exception(failure);
+}
+
 } // namespace Scriptorium::Tests
 
 int main(int argc, char** argv)
@@ -336,6 +383,11 @@ int main(int argc, char** argv)
     using namespace Scriptorium::Tests;
     try
     {
+        if (argc == 5 && std::string_view(argv[1]) == "reddit-story-live")
+        {
+            LiveStory(argv[2], argv[3], argv[4]);
+            return EXIT_SUCCESS;
+        }
         if (argc == 2 && std::string_view(argv[1]) == "ollama-smoke")
         {
             OllamaSmoke();
@@ -353,6 +405,13 @@ int main(int argc, char** argv)
         GroupingChecks(RedditFixture());
         SettingsChecks();
         return EXIT_SUCCESS;
+    }
+    catch (const RetrieverFailure& failure)
+    {
+        const auto& error = failure.Error();
+        spdlog::error("{} (HTTP {}): {}", RetrievalCodeName(error.code),
+            error.status ? std::to_string(*error.status) : "unavailable", error.message);
+        return EXIT_FAILURE;
     }
     catch (const std::exception& error) { spdlog::error("{}", error.what()); return EXIT_FAILURE; }
 }

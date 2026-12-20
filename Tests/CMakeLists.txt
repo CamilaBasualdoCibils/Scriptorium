@@ -34,3 +34,8 @@ if(SCRIPTORIUM_CURL_IMPERSONATE)
     add_test(NAME RetrievalBothBackends COMMAND scriptorium_test_Retrieval both)
     set_tests_properties(RetrievalBothBackends PROPERTIES TIMEOUT 120)
 endif()
+
+if(TARGET scriptorium_chromium)
+    add_test(NAME RetrievalChromium COMMAND scriptorium_test_Retrieval chromium)
+    set_tests_properties(RetrievalChromium PROPERTIES TIMEOUT 60)
+endif()

@@ -163,10 +163,57 @@ Native fork build requirements are Git, C/C++ compilers, CMake, Ninja, make,
 patch, and access to the pinned dependency downloads. The Docker builder
 installs these tools.
 
+**Chromium** is listed under the Browser category on Linux x86-64. It uses
+the official CEF 156.0.35 binary distribution with a pinned SHA-256. Both build
+presets package the private CEF executable and resources. Set
+`-DSCRIPTORIUM_CHROMIUM=OFF` to build without CEF, or use
+`-DSCRIPTORIUM_CEF_ARCHIVE=/path/to/archive.tar.xz` to configure from a local
+copy of the pinned archive. No system browser is required.
+
+Chromium retrieves the main HTML document and same-origin GET resources using
+CEF's native HTTP and TLS networking. An application-owned TCP relay forwards
+the browser's connections to a DNS-resolved, validated IPv4 destination in
+the selected origin. The relay does not terminate browser TLS or fetch HTML
+through cURL. This supports external script files and
+JavaScript fetches on the document's origin. The main document and browser
+resources share the caller's request, byte and deadline limits. The three
+retrievers share the per-domain concurrency and cooldown policy. A page that
+depends on resources from another origin or exceeds its budget may render
+partially. Browser network access stays isolated from the host. Each render
+gets a private profile and uses Chromium's renderer sandbox. The response
+preserves the original HTTP body and exposes rendered HTML separately. Reddit
+Official API requires an HTTP retriever. Reddit verification is checked before
+rendering.
+
+Source settings show the available retrievers whose capabilities satisfy the
+selected access method. The server checks compatibility again when saving
+or running a search. Existing saved selections remain in the database and
+are reported as blocked when unavailable or incompatible.
+
+Before capturing the DOM, Chromium waits for main-frame load, a short stable
+window, and relevant browser requests to settle. The original deadline covers
+same-origin navigations and subresources. Providers can also require groups of
+conditions that check lifecycle events, quiet windows, delays, and the presence
+or absence of simple CSS selectors. Reddit search accepts result markup or a
+recognized empty state, while publication retrieval waits for a post body.
+These rules are part of the provider and cannot be changed through settings.
+
+Chromium needs a non-root runtime that permits creating these namespaces.
+The packaged Docker runtime includes CEF dependencies. Docker hosts that
+block unprivileged namespace creation show Chromium as unavailable in Settings.
+The controlled CEF test is `ctest --test-dir build/debug -R RetrievalChromium
+--output-on-failure`. An optional external HTTPS smoke test is
+`build/debug/Tests/scriptorium_test_Retrieval chromium-public-smoke`.
+
 Reddit parser failures report the HTTP status/content type, bounded page title,
 response size and number of recognized result elements. Known access,
 verification and login pages receive a specific diagnostic. The response body,
 request credentials and cookies are excluded from diagnostics.
+Verification interstitials detected by the Reddit document parser carry the
+`verification_required` error code in per-source search status. A failed source
+does not hide successful results from other sources. The retriever error contract
+also reserves `javascript_required` for content that needs rendered JavaScript;
+HTTP 200 HTML remains a valid transport response until a source classifies it.
 
 Reddit sources offer two access methods:
 
@@ -245,6 +292,30 @@ by CMake in the corresponding build directory.
 
 The frontend uses the checked-in `Web/package-lock.json` and `npm ci` for
 reproducible installations.
+
+### Reddit story verification
+
+The development verification selects one discovered Reddit Public Web
+publication and retrieves its full post. It sends the local Searching-enabled
+Ollama model bounded, numbered body blocks. A confident story result requires a
+match to the observed publication and requested work, plus valid evidence IDs.
+The diagnostic reports publication identity, classification and verified text
+length. It does not log the post text or write a chapter to the database.
+
+The offline retrieval test exercises a synthetic search and publication with
+fake inference. To run the live development check, first obtain authorization
+for Public Web retrieval and local inference. Start the configured Ollama
+server and select an enabled Public Web HFY source in Settings. Use the source's
+saved retriever ID in the command below.
+
+```sh
+sqlite3 -readonly Data/Config/scriptorium.db 'SELECT providers FROM inference_settings WHERE id=1' |
+  build/debug/Tests/scriptorium_test_RedditDiscovery reddit-story-live     chromium HFY 'Wearing Power Armor to Magic School'
+```
+
+The authorized test returned `verification_required` at Reddit search.
+Chromium surfaced the interstitial before selecting a publication. Local
+Ollama readiness passed, and live story classification remains blocked.
 
 ### Native development
 
@@ -528,3 +599,52 @@ Release tests passed using the installed helper and its relative runtime library
 path. The Docker image `scriptorium:curl-impersonate-check` built successfully;
 its packaged helper performed a real controlled HTTP request. Live provider
 requests were outside this verification.
+
+### TASK-008 validation record
+
+- Native Debug and Release builds and all nine CTest entries passed in
+  each configuration, including both cURL retrievers, the CEF browser,
+  synthetic search-to-publication verification and the capability/readiness
+  checks. Additional real Chromium fixtures passed in both configurations
+  for delayed empty results, continuing DOM mutation, long-lived background
+  requests and concurrent retrieval exclusion.
+- The source settings API was checked using a temporary database. The selected
+  retriever persisted, incompatible Reddit API selection was rejected, and
+  provider readiness settings could not be overridden by the client.
+- The frontend production build and four publication display tests passed.
+- The authorized live Public Web search used the saved r/HFY Chromium source
+  and the Searching-enabled local Ollama model. Model readiness passed, but
+  Reddit returned a verification interstitial before any publication was found.
+  No live story was verified.
+- The Docker image `scriptorium:task008-verified` built and passed the runtime
+  health, non-root user, retriever availability, and CEF packaging checks.
+  Docker's default policy blocks Chromium namespace creation; Chromium is
+  reported unavailable in that environment.
+- The Debug GDB entry breakpoint, native Vite proxy and the existing Ollama
+  launcher with a synthetic real-model tool round trip all passed. Both VS
+  Code launch definitions remain present. The IDE compound launcher itself
+  was not exercised.
+
+### Native Chromium networking validation
+
+Chromium's CEF executable now performs its own HTTP(S) requests, navigation,
+response filtering and TLS connection handling. A private TCP relay limits
+outbound connections to the validated source origin. The server retains the
+main document's response metadata and bytes separately from its rendered DOM.
+When a provider supplies an inspection callback, the complete main document is
+held before it is delivered to the renderer until that inspection succeeds.
+The browser uses its native navigation headers; provider requests may specify
+an Accept header.
+
+Both native configurations passed all nine CTest entries. The Chromium
+fixture verifies native navigation headers, private destination rejection,
+cross-origin blocking, asynchronous same-origin scripts and data, main-frame
+navigation, HTTP denial, readiness, cancellation, deadlines, and rejection
+of a verification document before its script executes. An opt-in public
+HTTPS request to example.com rendered successfully using the CEF native TLS
+stack in both native configurations. No new live Reddit request was made
+after the earlier verification response.
+
+The `scriptorium:native-chromium-final` production image built and passed
+the health, non-root runtime, and bundled CEF dependency checks. Default
+Docker namespace restrictions continue to make Chromium unavailable there.

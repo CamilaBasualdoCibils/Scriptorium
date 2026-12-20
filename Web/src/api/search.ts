@@ -40,6 +40,7 @@ export interface SearchResponse {
     sourceName: string;
     status: 'available' | 'success' | 'empty' | 'failed' | 'partial' | 'blocked' | 'ineligible' | 'not_implemented' | 'disabled';
     message?: string;
+    errorCode?: string;
   }[];
 }
 

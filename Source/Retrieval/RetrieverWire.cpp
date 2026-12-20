@@ -131,7 +131,7 @@ RetrieverResult DecodeResult(const Json::Value& json)
     if (json.isMember("error"))
     {
         if (!json["error"].isInt() || json["error"].asInt() < 0 ||
-            json["error"].asInt() > static_cast<int>(RetrievalCode::RequestBudgetExceeded) ||
+            json["error"].asInt() > static_cast<int>(RetrievalCode::JavaScriptRequired) ||
             !json["message"].isString() || json["message"].asString().size() > 512)
             throw std::runtime_error("Invalid helper error");
         RetrieverError error{static_cast<RetrievalCode>(json["error"].asInt()), json["message"].asString()};

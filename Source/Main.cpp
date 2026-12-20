@@ -151,6 +151,10 @@ int Run(int argc, char** argv)
                         item["name"] = std::string(descriptor.name);
                         item["available"] = descriptor.available;
                         item["http"] = descriptor.http;
+                        item["category"] = std::string(descriptor.category);
+                        item["javascript"] = descriptor.javascript;
+                        item["renderedDom"] = descriptor.renderedDom;
+                        item["pageReadiness"] = descriptor.pageReadiness;
                         item["sessions"] = descriptor.sessions;
                         entries.append(std::move(item));
                     }

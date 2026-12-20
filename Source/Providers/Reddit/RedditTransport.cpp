@@ -1,4 +1,5 @@
 #include "RedditSearch.h"
+#include "RedditReadiness.h"
 
 
 #include <drogon/HttpClient.h>
@@ -88,26 +89,50 @@ RedditTransport MakeRedditTransport()
         request.cancellation = stop;
         request.maxBytes = 1024 * 1024;
         request.headers.emplace_back("Accept", api ? "application/json" : "text/html");
-        request.headers.emplace_back("User-Agent", api ? Credentials("SCRIPTORIUM_REDDIT_USER_AGENT") : "Scriptorium/0.1 (authorized discovery)");
+        if (!RedditUsesBrowserReadiness(search.retriever))
+            request.headers.emplace_back("User-Agent", api ? Credentials("SCRIPTORIUM_REDDIT_USER_AGENT") : "Scriptorium/0.1 (authorized discovery)");
         if (api) request.headers.emplace_back("Authorization", "Bearer " + Credentials("SCRIPTORIUM_REDDIT_ACCESS_TOKEN"));
+        if (RedditUsesBrowserReadiness(search.retriever))
+        {
+            if (api)
+                throw RetrieverFailure({RetrievalCode::UnsupportedCapability, "Use an HTTP retriever for the Reddit Official API."});
+            request.readiness = RedditSearchReadiness();
+            request.inspectDocument = [](const RetrieverResponse& response) -> std::optional<RetrieverError> {
+                try { (void)ParseRedditWeb(response.body); }
+                catch (const RetrieverFailure& failure)
+                {
+                    auto error = failure.Error();
+                    error.status = response.status;
+                    return error;
+                }
+                catch (const std::runtime_error&) {}
+                return std::nullopt;
+            };
+        }
         if (!search.retrieve) throw std::runtime_error("Selected retriever unavailable.");
         const auto result = search.retrieve(request);
-        if (const auto* error = std::get_if<RetrieverError>(&result)) throw std::runtime_error(error->message);
+        if (const auto* error = std::get_if<RetrieverError>(&result)) throw RetrieverFailure(*error);
         const auto& reply = std::get<RetrieverResponse>(result);
         if (!api)
         {
-            try { return ParseRedditWeb(reply.body); }
+            std::string contentType = "(missing)";
+            for (const auto& [name, value] : reply.headers)
+                if (name == "content-type")
+                {
+                    const auto semicolon = value.find(';');
+                    const auto type = value.substr(0, semicolon);
+                    if (type.size() < 80 && type.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-+") == std::string::npos)
+                        contentType = type;
+                }
+            try { return ParseRedditWeb(reply.renderedHtml ? *reply.renderedHtml : reply.body); }
+            catch (const RetrieverFailure& error)
+            {
+                throw RetrieverFailure({error.Error().code,
+                    std::string(error.what()) + " HTTP=" + std::to_string(reply.status) + "; content-type=" + contentType + ".",
+                    reply.status});
+            }
             catch (const std::exception& error)
             {
-                std::string contentType = "(missing)";
-                for (const auto& [name, value] : reply.headers)
-                    if (name == "content-type")
-                    {
-                        const auto semicolon = value.find(';');
-                        const auto type = value.substr(0, semicolon);
-                        if (type.size() < 80 && type.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-+") == std::string::npos)
-                            contentType = type;
-                    }
                 throw std::runtime_error(std::string(error.what()) + " HTTP=" +
                     std::to_string(reply.status) + "; content-type=" + contentType + ".");
             }

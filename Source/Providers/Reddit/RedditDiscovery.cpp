@@ -87,6 +87,14 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                         limits.timeout -= std::chrono::ceil<std::chrono::seconds>(AnalysisClock::now() - started);
                         result = DiscoverReddit(request, executor->transport, MakeOllamaAnalysisModel(model, token), limits, token);
                     }
+                    catch (const RetrieverFailure& error)
+                    {
+                        spdlog::warn("Reddit discovery failed ({}): {}", RetrievalCodeName(error.Error().code), error.what());
+                        ProviderSearchPage failure;
+                        failure.warning = error.what();
+                        failure.errorCode = RetrievalCodeName(error.Error().code);
+                        return complete(std::move(failure), {});
+                    }
                     catch (const std::exception& error)
                     {
                         spdlog::warn("Reddit discovery failed: {}", error.what());

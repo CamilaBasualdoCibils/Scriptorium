@@ -1,5 +1,9 @@
 #include "Retrieval/Retriever.h"
+#include "Retrieval/PageReadiness.h"
+#include "Providers/SourceProviderRegistry.h"
+#include "Retrieval/Chromium/ChromiumRetriever.hpp"
 #include "Providers/Reddit/RedditSearch.h"
+#include "Providers/Reddit/RedditStory.h"
 #include "TestSupport.h"
 
 #include <spdlog/spdlog.h>
@@ -18,7 +22,13 @@
 
 namespace Scriptorium::Tests {
 
-void Loopback(bool impersonate)
+RetrieverError ExpectBrowserError(RetrieverResult result, const std::string& label)
+{
+    if (auto* error = std::get_if<RetrieverError>(&result)) return *error;
+    throw std::runtime_error("Expected browser failure: " + label);
+}
+
+void Loopback(bool impersonate, bool chromium = false)
 {
     const int listener = socket(AF_INET, SOCK_STREAM, 0);
     Require(listener >= 0, "Cannot open controlled HTTP test socket");
@@ -34,7 +44,10 @@ void Loopback(bool impersonate)
         throw std::runtime_error("Cannot bind controlled HTTP test socket");
     }
     std::atomic_bool slowStarted{};
-    std::jthread server([listener, &slowStarted](std::stop_token stop) {
+    std::atomic_bool subresourceRequested{};
+    std::atomic_bool nativeBrowserRequest{};
+    std::atomic_bool challengeProbe{};
+    std::jthread server([listener, &slowStarted, &subresourceRequested, &nativeBrowserRequest, &challengeProbe, port = ntohs(address.sin_port)](std::stop_token stop) {
         while (!stop.stop_requested())
         {
             pollfd ready{listener, POLLIN, 0};
@@ -59,6 +72,80 @@ void Loopback(bool impersonate)
                 reply = "HTTP/1.1 " + status + " Fixture\r\n" +
                     (status == "429" ? "Retry-After: 2\r\n" : "") +
                     "Content-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+            else if (input.starts_with("GET /render "))
+            {
+                nativeBrowserRequest = input.find("User-Agent: Mozilla/5.0") != std::string::npos &&
+                    input.find("Chrome/") != std::string::npos &&
+                    input.find("Sec-Fetch-Mode: navigate") != std::string::npos;
+                const std::string html = "<html><body><img src='http://localhost:" + std::to_string(port) +
+                    "/browser-subresource'><script src='/render.js'></script></body></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
+            else if (input.starts_with("GET /challenge-fixture "))
+            {
+                const std::string html = "<html><title>Reddit</title><form hidden>"
+                    "<input name='solution'><input name='js_challenge'><input name='jsc_token'></form>"
+                    "<script>fetch('/challenge-probe')</script></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
+            else if (input.starts_with("GET /challenge-probe "))
+            {
+                challengeProbe = true;
+                reply = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+            else if (input.starts_with("GET /render.js ") || input.starts_with("GET /render-data "))
+            {
+                const bool script = input.starts_with("GET /render.js ");
+                const std::string body = script
+                    ? "setTimeout(async () => { const reply = await fetch('/render-data'); const el = document.createElement('main');"
+                      "el.id='generated'; el.textContent=await reply.text(); document.body.append(el); }, 100);"
+                    : "Rendered HTML";
+                reply = std::string("HTTP/1.1 200 OK\r\nContent-Type: ") +
+                    (script ? "application/javascript" : "text/plain") +
+                    "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            }
+            else if (input.starts_with("GET /render-nav ") || input.starts_with("GET /render-final "))
+            {
+                const auto html = input.starts_with("GET /render-nav ")
+                    ? "<html><script>setTimeout(() => location.assign('/render-final'), 50);</script></html>"
+                    : "<html><main id='final'>Second document</main></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(std::string_view(html).size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
+            else if (input.starts_with("GET /render-empty ") || input.starts_with("GET /render-mutating ") ||
+                     input.starts_with("GET /render-background "))
+            {
+                std::string html;
+                if (input.starts_with("GET /render-empty "))
+                    html = "<html><body><script>setTimeout(() => { const el = document.createElement('div');"
+                           "el.setAttribute('data-testid', 'search-no-results'); document.body.append(el); }, 300);</script></body></html>";
+                else if (input.starts_with("GET /render-mutating "))
+                    html = "<html><body><main id='target'></main><script>let n=0; setInterval(() => {"
+                           "document.getElementById('target').textContent=String(++n); }, 25);</script></body></html>";
+                else
+                    html = "<html><body><main id='target'>Ready</main><script>fetch('/render-stream');</script></body></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
+            else if (input.starts_with("GET /render-stream "))
+            {
+                constexpr std::string_view partial = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx";
+                send(connection, partial.data(), partial.size(), MSG_NOSIGNAL);
+                std::this_thread::sleep_for(std::chrono::seconds(3));
+            }
+            else if (input.starts_with("GET /render-hang "))
+            {
+                const std::string html = "<html><script>for (;;) {}</script></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
+            else if (input.starts_with("GET /browser-subresource "))
+            {
+                subresourceRequested = true;
+                reply = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             }
             else if (input.starts_with("GET /slow "))
             {
@@ -90,6 +177,116 @@ void Loopback(bool impersonate)
     request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     request.url = origin + "/redirect";
     const auto retrieve = impersonate ? MakeCurlImpersonateRetriever(true) : MakeCurlRetriever(true);
+    if (chromium)
+    {
+        const ChromiumRetriever browser(true);
+        const ChromiumRetriever productionBrowser;
+        auto privateRequest = request;
+        privateRequest.url = "http://127.0.0.2:" + std::to_string(ntohs(address.sin_port)) + "/private";
+        Require(ExpectBrowserError(productionBrowser.Retrieve(privateRequest), privateRequest.url).code ==
+            RetrievalCode::AccessDenied, "Native browser accepted a private destination outside fixture mode");
+        request.url = origin + "/render";
+        request.readiness = PageReadinessPolicy{{{false, {
+            {ReadinessKind::ElementPresent, {}, "main[id=generated]"},
+            {ReadinessKind::ElementAbsent, {}, "[id=loading]"},
+        }}}};
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        const auto result = browser.Retrieve(request);
+        if (const auto* error = std::get_if<RetrieverError>(&result)) throw std::runtime_error(error->message);
+        const auto& reply = std::get<RetrieverResponse>(result);
+        Require(reply.status == 200 && reply.effectiveUrl == request.url &&
+            reply.body.find("<main") == std::string::npos && reply.renderedHtml &&
+            reply.renderedHtml->find("<main id=\"generated\">Rendered HTML</main>") != std::string::npos,
+            "CEF did not render asynchronous JavaScript or altered the raw response metadata");
+        Require(nativeBrowserRequest, "The main document did not use Chromium-native navigation headers");
+        Require(!subresourceRequested, "Chromium escaped the network namespace");
+        request.url = origin + "/forbidden";
+        const auto denied = ExpectBrowserError(browser.Retrieve(request), request.url);
+        Require(denied.code == RetrievalCode::AccessDenied && denied.status == 403,
+            "Chromium did not preserve the main HTTP denial");
+        request.url = origin + "/render";
+        request.method = "POST";
+        Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::UnsupportedCapability,
+            "Chromium accepted POST");
+        request.method = "GET";
+        std::stop_source cancel;
+        request.cancellation = cancel.get_token();
+        std::promise<void> received;
+        request.inspectDocument = [&](const RetrieverResponse&) -> std::optional<RetrieverError> {
+            received.set_value();
+            return std::nullopt;
+        };
+        auto cancelled = std::async(std::launch::async, [&] { return browser.Retrieve(request); });
+        Require(received.get_future().wait_for(std::chrono::seconds(4)) == std::future_status::ready,
+            "Chromium cancellation fixture did not reach the render phase");
+        auto competing = request;
+        competing.inspectDocument = {};
+        competing.cancellation = {};
+        Require(ExpectBrowserError(browser.Retrieve(competing), competing.url).code == RetrievalCode::RateLimited,
+            "Concurrent browser use interfered with an active session");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        cancel.request_stop();
+        Require(ExpectBrowserError(cancelled.get(), "cancelled").code == RetrievalCode::Cancelled,
+            "Chromium ignored cancellation during rendering");
+        request.inspectDocument = {};
+        request.cancellation = {};
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        Require(std::holds_alternative<RetrieverResponse>(browser.Retrieve(request)),
+            "Chromium could not render after cancelling and cleaning up its preceding session");
+        request.readiness = PageReadinessPolicy{{{false, {
+            {ReadinessKind::ElementPresent, {}, "[id=never-present]"},
+        }}}};
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::Timeout,
+            "Missing mandatory readiness condition returned successful HTML");
+        request.url = origin + "/render-nav";
+        request.readiness = PageReadinessPolicy{{{false, {
+            {ReadinessKind::ElementPresent, {}, "[id=final]"},
+        }}}};
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        const auto navigated = browser.Retrieve(request);
+        if (const auto* error = std::get_if<RetrieverError>(&navigated)) throw std::runtime_error(error->message);
+        const auto& finalPage = std::get<RetrieverResponse>(navigated);
+        Require(finalPage.effectiveUrl == origin + "/render-final" && finalPage.body.find("Second document") != std::string::npos &&
+            finalPage.renderedHtml && finalPage.renderedHtml->find("Second document") != std::string::npos,
+            "Browser navigation returned stale metadata or rendered HTML");
+        request.url = origin + "/render-empty";
+        request.readiness = PageReadinessPolicy{{{true, {
+            {ReadinessKind::ElementPresent, {}, "shreddit-post"},
+            {ReadinessKind::ElementPresent, {}, "[data-testid=search-no-results]"},
+        }}}};
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        const auto emptyResult = browser.Retrieve(request);
+        if (const auto* error = std::get_if<RetrieverError>(&emptyResult)) throw std::runtime_error(error->message);
+        Require(ParseRedditWeb(*std::get<RetrieverResponse>(emptyResult).renderedHtml).empty(),
+            "Delayed empty result was not recognized");
+        request.readiness.reset();
+        request.url = origin + "/challenge-fixture";
+        request.inspectDocument = [](const RetrieverResponse& document) -> std::optional<RetrieverError> {
+            try { (void)ParseRedditWeb(document.body); }
+            catch (const RetrieverFailure& failure) { return failure.Error(); }
+            catch (const std::runtime_error&) {}
+            return {};
+        };
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::VerificationRequired &&
+            !challengeProbe, "Native Chromium executed a known verification page before inspection");
+        request.inspectDocument = {};
+        request.url = origin + "/render-mutating";
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::Timeout,
+            "Continuously mutating document was incorrectly deemed stable");
+        request.url = origin + "/render-background";
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::Timeout,
+            "Long-lived background request escaped the absolute deadline");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        request.url = origin + "/render-hang";
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::Timeout,
+            "Hung Chromium page ignored the request deadline");
+        return;
+    }
     const auto result = retrieve(request);
     const auto& response = std::get<RetrieverResponse>(result);
     Require(response.body == std::string("a\0b", 3) && response.effectiveUrl == origin + "/binary", "Binary response or redirect failed");
@@ -163,6 +360,42 @@ void Loopback(bool impersonate)
 
 void Run()
 {
+    using namespace std::chrono_literals;
+    PageReadinessTracker readiness;
+    const auto start = PageReadinessTracker::Clock::time_point{};
+    readiness.BeginDocument();
+    const auto initial = readiness.Generation();
+    Require(!readiness.Observe(initial, "<p>Loading</p>", false, start), "Ready before load");
+    readiness.LoadComplete(start);
+    Require(!readiness.Observe(initial, "<p>Loading</p>", false, start), "Ready without stability");
+    Require(!readiness.Observe(initial, "<p>Results</p>", false, start + 300ms), "Mutation did not reset stability");
+    Require(!readiness.Observe(initial, "<p>Results</p>", true, start + 500ms), "Ready while fetching");
+    Require(readiness.Observe(initial, "<p>Results</p>", false, start + 700ms), "Stable document did not become ready");
+    readiness.BeginDocument();
+    readiness.LoadComplete(start + 1s);
+    Require(!readiness.Observe(initial, "<p>Old</p>", false, start + 2s), "Stale document was accepted");
+
+    const auto* reddit = FindSourceProvider("reddit");
+    const auto* curlDescriptor = FindRetriever("curl");
+    const auto* chromiumDescriptor = FindRetriever("chromium");
+    Require(reddit && curlDescriptor && chromiumDescriptor, "Missing source or retriever descriptor");
+    const auto publicWeb = reddit->Requirements("public_web");
+    const auto official = reddit->Requirements("official_api");
+    Require(publicWeb && official && curlDescriptor->Supports(*publicWeb) &&
+        chromiumDescriptor->Supports(*publicWeb) && curlDescriptor->Supports(*official) &&
+        !chromiumDescriptor->Supports(*official), "Reddit access modes expose the wrong compatible retrievers");
+    RetrieverRequest browserOnly;
+    browserOnly.readiness = PageReadinessPolicy{};
+    Require(std::get<RetrieverError>(MakeCurlRetriever()(browserOnly)).code == RetrievalCode::UnsupportedCapability,
+        "HTTP retriever ignored explicitly required browser readiness");
+    browserOnly.readiness.reset();
+    browserOnly.requireRenderedDom = true;
+    Require(std::get<RetrieverError>(MakeCurlRetriever()(browserOnly)).code == RetrievalCode::JavaScriptRequired,
+        "HTTP retriever failed to identify missing rendering capability");
+    const RetrievalRequirements rendered{.javascript = true, .renderedDom = true};
+    Require(!curlDescriptor->Supports(rendered) && chromiumDescriptor->Supports(rendered),
+        "Rendered content was not restricted to capable retrievers");
+
     for (const auto& [status, expected] : std::array{
         std::pair{401L, RetrievalCode::AuthenticationRequired},
         std::pair{403L, RetrievalCode::AccessDenied},
@@ -265,6 +498,67 @@ void Run()
         Require(page.hits.size() == 1 && page.hits[0].externalWorkId == "abc", "Fixture adapter did not reach inference result");
     }
     search.accessMethod = "public_web";
+    unsigned calls = 0;
+    const std::string narrative = "Mira climbed the orbital stairs while below her the last lights of the city winked out.";
+    const auto publicationHtml = "<html><shreddit-post id='t3_abc' author='ExampleAuthor' "
+        "permalink='/r/HFY/comments/abc/frontier/' post-title='The Glass Frontier'>"
+        "<div slot='text-body'><p>" + narrative + "</p><p>Author note: thank you.</p></div>"
+        "<shreddit-comment><p>Outside post body.</p></shreddit-comment></shreddit-post></html>";
+    std::string returned = publicationHtml;
+    search.retrieve = [&](const RetrieverRequest& outbound) -> RetrieverResult {
+        ++calls;
+        return RetrieverResponse{200, {{"content-type", "text/html"}}, calls == 1 ? std::string(html) : returned, outbound.url};
+    };
+    const auto discovered = DiscoverReddit(search, MakeRedditTransport(), analysis, {});
+    Require(discovered.hits.size() == 1, "Story fixture did not discover a publication");
+    const auto& publication = discovered.hits[0];
+    const auto storyModel = [&](const auto& messages, const auto&, const auto&, auto) {
+        const auto& input = messages[1]["content"].asString();
+        Require(input.find(narrative) != std::string::npos && input.find("Outside post body") == std::string::npos,
+            "Story parser did not receive exactly the observed post scope");
+        Json::Value response;
+        response["content"] = R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"certain","evidence":[1]})";
+        return response;
+    };
+    const auto verified = VerifyRedditStory(search, publication, storyModel, {});
+    const auto& story = std::get<StoryVerification>(verified);
+    Require(story.classification == StoryClassification::Story && story.narrativeBytes == narrative.size() &&
+        story.evidence == std::vector<unsigned>{1} && calls == 2, "Actual publication evidence did not verify");
+    for (const auto* verdict : {
+        R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"certain","evidence":[99]})",
+        R"({"publicationId":"other","classification":"story","workMatch":true,"confidence":"certain","evidence":[1]})",
+        R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"uncertain","evidence":[1]})",
+        R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"certain","evidence":[]})"})
+    {
+        const auto classification = VerifyRedditStory(search, publication, [verdict](const auto&, const auto&, const auto&, auto) {
+            Json::Value response;
+            response["content"] = verdict;
+            return response;
+        }, {});
+        Require(std::get<StoryVerification>(classification).classification == StoryClassification::Uncertain,
+            "Uncertain or fabricated narrative evidence was accepted");
+    }
+    returned = "<html><shreddit-post id='t3_abc' author='ExampleAuthor' permalink='/r/HFY/comments/abc/' "
+        "post-title='The Glass Frontier'><div slot='text-body'><p>Does anyone recommend this story?</p></div>"
+        "</shreddit-post></html>";
+    const auto discussion = VerifyRedditStory(search, publication, [](const auto&, const auto&, const auto&, auto) {
+        Json::Value response;
+        response["content"] = R"({"publicationId":"abc","classification":"not_story","workMatch":true,"confidence":"certain","evidence":[]})";
+        return response;
+    }, {});
+    Require(std::get<StoryVerification>(discussion).classification == StoryClassification::NotStory &&
+        std::get<StoryVerification>(discussion).narrativeBytes == 0, "Discussion was accepted as narrative");
+    returned = "<html><title>The Glass Frontier</title><p>Recommendation only</p></html>";
+    Require(std::get<StoryVerification>(VerifyRedditStory(search, publication, storyModel, {})).classification ==
+        StoryClassification::Uncertain, "Title and surrounding discussion counted as post evidence");
+    returned = "<html><title>Reddit</title><form hidden><input name='solution'><input name='js_challenge'>"
+        "<input name='jsc_token'></form></html>";
+    Require(std::get<RetrieverError>(VerifyRedditStory(search, publication, storyModel, {})).code ==
+        RetrievalCode::VerificationRequired, "Verification interstitial was interpreted as a story");
+    returned = publicationHtml + returned;
+    Require(std::get<RetrieverError>(VerifyRedditStory(search, publication, storyModel, {})).code ==
+        RetrievalCode::VerificationRequired, "Verification form mixed with post markup was accepted");
+    search.accessMethod = "public_web";
     search.retrieve = [](const RetrieverRequest& outbound) -> RetrieverResult {
         return RetrieverResponse{200, {{"content-type", "text/html; charset=utf-8"}},
             "<html><head><title>Verify you are human</title></head><body>private body fixture</body></html>", outbound.url};
@@ -274,8 +568,9 @@ void Run()
         MakeRedditTransport()(search, std::chrono::steady_clock::now() + std::chrono::seconds(1), {});
         throw std::logic_error("Expected a Reddit verification failure");
     }
-    catch (const std::runtime_error& error)
+    catch (const RetrieverFailure& error)
     {
+        Require(error.Error().code == RetrievalCode::VerificationRequired, "Verification was not typed");
         const std::string message = error.what();
         Require(message.find("verification page") != std::string::npos &&
                 message.find("Verify you are human") != std::string::npos &&
@@ -284,6 +579,28 @@ void Run()
                 message.find("private body fixture") == std::string::npos,
                 "Reddit retrieval diagnostics lost response metadata or exposed the body");
     }
+
+    const std::string challenge = "<html><head><title>Reddit</title></head><body><img alt='loading logo'>"
+        "<form hidden><input name='solution' value='synthetic'><input name='js_challenge' value='synthetic'>"
+        "<input name='jsc_token' value='synthetic'></form><script>/* inert */</script></body></html>";
+    try
+    {
+        (void)ParseRedditWeb(challenge);
+        throw std::logic_error("Expected verification fixture failure");
+    }
+    catch (const RetrieverFailure& error)
+    {
+        Require(error.Error().code == RetrievalCode::VerificationRequired, "Generic-title challenge was not classified");
+        Require(std::string(error.what()).find("synthetic") == std::string::npos,
+            "Challenge token escaped diagnostic");
+    }
+    const std::string unrelatedForm = std::string(html).replace(std::string(html).find("</body>"), 0,
+        "<form><input name='solution'></form>");
+    Require(ParseRedditWeb(unrelatedForm).size() == 1, "Unrelated form obscured valid results");
+    Require(ParseRedditWeb("<html><head><title>Reddit</title></head><body><form><input name='solution'></form>"
+        "<div data-testid='search-no-results'></div></body></html>").empty(), "Unrelated form was treated as verification");
+    Require(RetrievalCodeName(RetrievalCode::JavaScriptRequired) == "javascript_required" &&
+        RetrievalCodeName(RetrievalCode::VerificationRequired) == "verification_required", "Error serialization changed");
 
 }
 
@@ -304,6 +621,20 @@ int main(int argc, char** argv)
                 start.arrive_and_wait();
                 Loopback(false);
                 fork.get();
+            }
+            else if (std::string_view(argv[1]) == "chromium") Loopback(false, true);
+            else if (std::string_view(argv[1]) == "chromium-public-smoke")
+            {
+                Scriptorium::RetrieverRequest request;
+                request.url = "https://example.com/";
+                request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+                const auto result = Scriptorium::MakeRetriever("chromium")(request);
+                if (const auto* error = std::get_if<Scriptorium::RetrieverError>(&result))
+                    throw std::runtime_error(error->message);
+                const auto& reply = std::get<Scriptorium::RetrieverResponse>(result);
+                Require(reply.status == 200 && reply.renderedHtml && !reply.renderedHtml->empty(),
+                    "Public HTTPS response did not render.");
+                spdlog::info("Public HTTPS page rendered with status {}.", reply.status);
             }
             else Loopback(std::string_view(argv[1]) == "impersonate");
         }

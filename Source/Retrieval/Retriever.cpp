@@ -1,5 +1,8 @@
 #include "Retriever.h"
 #include "RetrieverWire.h"
+#ifndef SCRIPTORIUM_IMPERSONATE_HELPER
+#include "Chromium/ChromiumRetriever.hpp"
+#endif
 
 #include <algorithm>
 #include <charconv>
@@ -7,24 +10,63 @@
 
 namespace Scriptorium {
 
+std::string_view RetrievalCodeName(RetrievalCode code)
+{
+    switch (code)
+    {
+        case RetrievalCode::InvalidRequest: return "invalid_request";
+        case RetrievalCode::UnsupportedCapability: return "unsupported_capability";
+        case RetrievalCode::Unavailable: return "unavailable";
+        case RetrievalCode::DnsFailure: return "dns_failure";
+        case RetrievalCode::ConnectionFailure: return "connection_failure";
+        case RetrievalCode::TlsFailure: return "tls_failure";
+        case RetrievalCode::Timeout: return "timeout";
+        case RetrievalCode::Cancelled: return "cancelled";
+        case RetrievalCode::AuthenticationRequired: return "authentication_required";
+        case RetrievalCode::AccessDenied: return "access_denied";
+        case RetrievalCode::RateLimited: return "rate_limited";
+        case RetrievalCode::JavaScriptRequired: return "javascript_required";
+        case RetrievalCode::VerificationRequired: return "verification_required";
+        case RetrievalCode::NotFound: return "not_found";
+        case RetrievalCode::UnexpectedHttpStatus: return "unexpected_http_status";
+        case RetrievalCode::ResponseTooLarge: return "response_too_large";
+        case RetrievalCode::InvalidResponse: return "invalid_response";
+        case RetrievalCode::RequestBudgetExceeded: return "request_budget_exceeded";
+    }
+    return "unknown";
+}
+
 const std::vector<RetrieverDescriptor>& Retrievers()
 {
     static const std::vector<RetrieverDescriptor> types{
-        {"curl", "cURL", true, true, false},
-        {"curl-impersonate", "cURL Impersonate", ImpersonateHelperAvailable(), ImpersonateHelperAvailable(), false},
+        {"curl", "cURL", true, true, false, "HTTP", true},
+        {"curl-impersonate", "cURL Impersonate", ImpersonateHelperAvailable(), true, false, "HTTP", true},
+#ifndef SCRIPTORIUM_IMPERSONATE_HELPER
+        {"chromium", "Chromium", ChromiumAvailable(), true, false, "Browser", false, true, true, true},
+#endif
     };
     return types;
 }
 
-bool RetrieverAvailable(std::string_view id)
+const RetrieverDescriptor* FindRetriever(std::string_view id)
 {
     const auto& types = Retrievers();
     const auto found = std::ranges::find(types, id, &RetrieverDescriptor::id);
-    return found != types.end() && found->available;
+    return found == types.end() ? nullptr : &*found;
+}
+
+bool RetrieverAvailable(std::string_view id)
+{
+    const auto* retriever = FindRetriever(id);
+    return retriever && retriever->available;
 }
 
 Retrieve MakeRetriever(std::string_view id)
 {
+#ifndef SCRIPTORIUM_IMPERSONATE_HELPER
+    if (id == "chromium")
+        return [browser = ChromiumRetriever()](const RetrieverRequest& request) { return browser.Retrieve(request); };
+#endif
     if (id == "curl") return MakeCurlRetriever();
     if (id == "curl-impersonate") return MakeCurlImpersonateRetriever();
     return [](const RetrieverRequest&) -> RetrieverResult {

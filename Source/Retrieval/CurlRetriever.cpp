@@ -1,4 +1,5 @@
 #include "Retriever.h"
+#include "DomainPolicy.h"
 #include "RetrieverWire.h"
 
 #include <curl/curl.h>
@@ -98,18 +99,6 @@ int Progress(void* userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
     return request.cancellation.stop_requested() || Clock::now() >= request.deadline;
 }
 
-struct DomainState { bool active{}; Clock::time_point next{}; };
-std::mutex policyMutex;
-std::unordered_map<std::string, DomainState> domains;
-struct DomainLease {
-    std::string host;
-    ~DomainLease()
-    {
-        std::lock_guard lock(policyMutex);
-        domains[host].active = false;
-    }
-};
-
 std::string UrlPart(const std::string& url, CURLUPart requested)
 {
     const std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
@@ -145,6 +134,10 @@ bool SafeHeader(const std::string& name, const std::string& value)
 
 RetrieverResult Execute(const RetrieverRequest& request, bool fixture, bool impersonate)
 {
+    if (request.requireRenderedDom)
+        return RetrieverError{RetrievalCode::JavaScriptRequired, "This operation requires browser-rendered HTML."};
+    if (request.readiness)
+        return RetrieverError{RetrievalCode::UnsupportedCapability, "HTTP retrieval cannot satisfy browser readiness rules."};
     static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
     if (initialized != CURLE_OK) return RetrieverError{RetrievalCode::Unavailable, "cURL initialization failed."};
     if (request.cancellation.stop_requested()) return RetrieverError{RetrievalCode::Cancelled, "Retrieval cancelled."};
@@ -158,24 +151,15 @@ RetrieverResult Execute(const RetrieverRequest& request, bool fixture, bool impe
         return RetrieverError{RetrievalCode::InvalidRequest, "Invalid retrieval request."};
     for (const auto& [name, value] : request.headers)
         if (!SafeHeader(name, value)) return RetrieverError{RetrievalCode::InvalidRequest, "Invalid request header."};
-    {
-        std::lock_guard lock(policyMutex);
-        auto& state = domains[host];
-        const auto now = Clock::now();
-        if (state.active || now < state.next)
-            return RetrieverError{RetrievalCode::RateLimited, "Domain retrieval is busy or rate limited."};
-        state.active = true;
-        state.next = now + (fixture ? std::chrono::seconds(0) : std::chrono::seconds(2));
-    }
-    DomainLease lease{host};
+    DomainPolicy::Lease lease(host, fixture);
+    if (!lease) return RetrieverError{RetrievalCode::RateLimited, "Domain retrieval is busy or rate limited."};
 #ifndef SCRIPTORIUM_IMPERSONATE_HELPER
     if (impersonate)
     {
         auto result = RetrieveWithImpersonateHelper(request, fixture);
         if (const auto* error = std::get_if<RetrieverError>(&result); error && error->retryAfter)
         {
-            std::lock_guard lock(policyMutex);
-            domains[host].next = std::max(domains[host].next, Clock::now() + *error->retryAfter);
+            lease.Backoff(*error->retryAfter);
         }
         return result;
     }
@@ -269,12 +253,12 @@ RetrieverResult Execute(const RetrieverRequest& request, bool fixture, bool impe
     }
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &transfer.response.status);
     transfer.response.effectiveUrl = url;
+    transfer.response.requestsUsed = requests;
     transfer.response.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
     auto mapped = MapHttpResponse(std::move(transfer.response), request.revalidate);
     if (const auto* error = std::get_if<RetrieverError>(&mapped); error && error->retryAfter)
     {
-        std::lock_guard lock(policyMutex);
-        domains[host].next = std::max(domains[host].next, Clock::now() + *error->retryAfter);
+        lease.Backoff(*error->retryAfter);
     }
     return mapped;
 }

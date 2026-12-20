@@ -29,6 +29,9 @@ export default function SourceEditor({ providers, settings, saving, onChange }: 
     return () => controller.abort();
   }, []);
   const provider = providers.find((entry) => entry.type === settings?.providerType);
+  const compatible = retrievers.filter((entry) =>
+    entry.available && provider?.compatibleRetrievers?.[settings?.accessMethod ?? 'public_web']?.includes(entry.id));
+  const invalidSelection = settings && retrievers.length > 0 && !compatible.some(({ id }) => id === settings.retriever);
   const ProviderFields = provider ? providerForms[provider.type] : undefined;
 
   function chooseProvider(value: string | null) {
@@ -51,9 +54,11 @@ export default function SourceEditor({ providers, settings, saving, onChange }: 
         {settings && provider && <SourceFormFields provider={provider} settings={settings} onChange={update} />}
         {error && <Alert color="red">{error}</Alert>}
         {settings && <Select label="Retriever" value={settings.retriever} allowDeselect={false}
-          description={retrievers.some((entry) => entry.id === settings.retriever && !entry.available)
-            ? 'The selected retriever is unavailable in this build.' : undefined}
-          data={retrievers.map((entry) => ({ value: entry.id, label: entry.name + (entry.available ? '' : ' (Unavailable)'), disabled: !entry.available }))}
+          description={invalidSelection
+            ? compatible.length ? 'The saved retriever is unavailable or incompatible. Select a compatible retriever.'
+              : 'No compatible retriever is available for this access method.'
+            : undefined}
+          data={compatible.map((entry) => ({ value: entry.id, label: entry.name }))}
           onChange={(value) => { if (value) update({ retriever: value }); }} />}
         {settings && ProviderFields && <ProviderFields settings={settings} onChange={update} />}
       </Stack>

@@ -126,7 +126,9 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
           {error && <Alert color="red" role="alert">{error}</Alert>}
           {response?.sourceStatuses.map((status) => {
             if (status.status === 'success' || status.status === 'empty') return null;
-            return <Alert key={status.sourceInstanceId} color="yellow" title={status.sourceName}>
+            const reason = status.errorCode === 'verification_required' ? 'Verification required'
+              : status.errorCode === 'javascript_required' ? 'JavaScript required' : null;
+            return <Alert key={status.sourceInstanceId} color="yellow" title={reason ? `${status.sourceName}: ${reason}` : status.sourceName}>
               {status.message ?? 'This source could not run the search.'}
             </Alert>;
           })}
