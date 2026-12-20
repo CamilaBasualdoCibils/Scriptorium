@@ -2,6 +2,7 @@
 #include "Inference/OllamaSearch.h"
 #include "Persistence/DatabaseService.h"
 #include "Persistence/Migrations/InferenceProviders.h"
+#include "Persistence/Migrations/SourceInstances.h"
 #include "Server/InferenceSettingsController.h"
 #include "Providers/Reddit/RedditSearch.h"
 #include "TestSupport.h"
@@ -218,6 +219,9 @@ void SettingsChecks()
         auto legacy = drogon::orm::DbClient::newSqlite3Client("filename=" + path.string(), 1);
         legacy->execSqlSync("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT DEFAULT CURRENT_TIMESTAMP)");
         legacy->execSqlSync("INSERT INTO schema_migrations (version) VALUES (1),(2),(3)");
+        legacy->execSqlSync(SourceInstancesMigration.statements.front());
+        legacy->execSqlSync("INSERT INTO source_instances (provider_type,name,enabled,searchable,subreddit,flair) VALUES ('reddit','Existing API',1,1,'HFY','')");
+
         for (const auto& statement : InferenceProvidersMigration.statements) legacy->execSqlSync(statement);
         legacy->execSqlSync("UPDATE inference_settings SET providers=?",
             std::string(R"([{"id":"1","name":"Local","type":"ollama","endpoint":"http://127.0.0.1:11434","enabled":true,"maxConcurrentRequests":1,"timeoutSeconds":120}])"));
@@ -235,6 +239,9 @@ void SettingsChecks()
 
     {
         DatabaseService database(path);
+        const auto prior = database.Client().execSqlSync("SELECT retriever,access_method FROM source_instances WHERE name='Existing API'");
+        Require(prior.size() == 1 && prior[0][0].as<std::string>() == "curl" &&
+                prior[0][1].as<std::string>() == "official_api", "Existing API source did not migrate");
         InferenceSettingsController controller(database.Client());
         auto state = *send(controller, drogon::Get, {})->getJsonObject();
         Require(state["providers"][0]["tasks"].isArray() && state["providers"][0]["tasks"].empty(),
@@ -268,11 +275,13 @@ void SettingsChecks()
         Require((*state)["providers"][0]["tasks"].empty(), "Cleared permission reappeared after restart");
     }
 
-    unsetenv("SCRIPTORIUM_REDDIT_APPROVED");
-    const std::array sources{SourceInstance{1, {"reddit", "HFY", true, true, "HFY", {}}, std::nullopt}};
+    unsetenv("SCRIPTORIUM_REDDIT_ACCESS_TOKEN");
+    unsetenv("SCRIPTORIUM_REDDIT_USER_AGENT");
+    Require(RedditAccessConfigured("public_web"), "Public Web requires an unexpected environment setting");
+    const std::array sources{SourceInstance{1, {"reddit", "HFY", true, true, "HFY", {}, "curl", "official_api"}, std::nullopt}};
     const auto resolved = ResolveSearchSources({}, sources);
     Require(resolved.sourceStatuses.size() == 1 && resolved.sourceStatuses[0].status == "blocked",
-            "Unapproved Reddit did not report a dependency");
+            "Official API without credentials did not report a dependency");
     RunSearch({}, resolved, {}, [](auto response) {
         Require(response.results.empty() && !response.sourceStatuses[0].message.empty(), "Missing dependency status");
     });

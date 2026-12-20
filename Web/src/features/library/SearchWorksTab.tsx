@@ -119,8 +119,8 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
               Enable a source and its Enable Search setting to search.
             </Alert>
           )}
-          {blockedReddit && !response && <Alert color="yellow" title="Reddit search unavailable">
-            Approved Reddit OAuth access is not configured.
+          {blockedReddit && !response && <Alert color="yellow" title="Source search unavailable">
+            Check API credentials, if applicable, and the selected retriever in Source settings.
           </Alert>}
           {loading && <Loader size="sm" aria-label="Searching sources" />}
           {error && <Alert color="red" role="alert">{error}</Alert>}

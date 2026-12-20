@@ -82,17 +82,11 @@ void Run(const std::filesystem::path& root)
 
     int requests = 0;
     auto status = drogon::k200OK;
-    auto adapter = MakeRoyalRoadSearch([&](const auto& outbound, auto send, double timeout) {
+    auto adapter = MakeRoyalRoadSearch([&](const RetrieverRequest& outbound) -> RetrieverResult {
         ++requests;
-        Require(outbound->method() == drogon::Get && outbound->path() == "/fictions/search" &&
-                outbound->getParameter("title") == request.query && outbound->getParameter("page") == "1" &&
-                outbound->getParameter("globalFilters") == "true" &&
-                timeout > 0 && timeout <= 10, "Wrong upstream request or timeout");
-        auto reply = drogon::HttpResponse::newHttpResponse();
-        reply->setStatusCode(status);
-        reply->setContentTypeCode(drogon::CT_TEXT_HTML);
-        reply->setBody(html);
-        send(drogon::ReqResult::Ok, reply);
+        Require(outbound.method == "GET" && outbound.url.find("/fictions/search?title=Lantern%20%26%20%E6%B5%B7") != std::string::npos &&
+                outbound.url.ends_with("&globalFilters=true&page=1"), "Wrong upstream request");
+        return MapHttpResponse(RetrieverResponse{status, {}, html, outbound.url}, false);
     });
 
     const ProviderSearchOperations providers{{"royalroad", adapter}};

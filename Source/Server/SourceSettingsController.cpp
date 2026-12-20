@@ -55,6 +55,8 @@ Json::Value Serialize(const SourceInstance& source)
     body["id"] = std::to_string(source.id);
     body["providerType"] = settings.providerType;
     body["name"] = settings.name;
+    body["retriever"] = settings.retriever;
+    body["accessMethod"] = settings.accessMethod;
     body["enabled"] = settings.enabled;
     body["searchable"] = settings.searchable;
     body["configuration"] = Json::Value(Json::objectValue);
@@ -90,6 +92,13 @@ SourceSettings ParseSettings(const HttpRequestPtr& request)
         fields["providerType"].asString(), fields["name"].asString(),
         fields["enabled"].asBool(), fields["searchable"].asBool(), {}, {},
     };
+    for (const auto* key : {"retriever", "accessMethod"})
+        if (fields.isMember(key))
+        {
+            if (!fields[key].isString()) throw std::invalid_argument("Expected a retriever or access method identifier.");
+            if (std::string_view(key) == "retriever") settings.retriever = fields[key].asString();
+            else settings.accessMethod = fields[key].asString();
+        }
     for (const auto& key : configuration.getMemberNames())
     {
         if (settings.providerType != "reddit" || (key != "subreddit" && key != "flair") ||

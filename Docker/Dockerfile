@@ -1,7 +1,7 @@
 # Build from the repository root.
 FROM node:22-bookworm-slim AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential cmake ninja-build git curl zip unzip tar pkg-config ca-certificates python3 linux-libc-dev autoconf automake libtool \
+    build-essential cmake ninja-build git curl zip unzip tar pkg-config ca-certificates python3 linux-libc-dev autoconf automake libtool patch \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .

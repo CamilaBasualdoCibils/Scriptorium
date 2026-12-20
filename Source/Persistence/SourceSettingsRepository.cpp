@@ -16,6 +16,8 @@ SourceInstance ReadSource(const drogon::orm::Row& row)
             row["searchable"].as<int>() != 0,
             row["subreddit"].as<std::string>(),
             row["flair"].as<std::string>(),
+            row["retriever"].as<std::string>(),
+            row["access_method"].as<std::string>(),
         },
         row["parser_profile_id"].isNull()
             ? std::nullopt : std::optional{row["parser_profile_id"].as<std::string>()},
@@ -52,18 +54,18 @@ void SourceSettingsRepository::Get(SourceInstanceId id, Completion complete) con
 
 void SourceSettingsRepository::Create(const SourceSettings& settings, Completion complete) const
 {
-    Query(client_, "INSERT INTO source_instances (provider_type, name, enabled, searchable, subreddit, flair) "
-                   "VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+    Query(client_, "INSERT INTO source_instances (provider_type, name, enabled, searchable, subreddit, flair, retriever, access_method) "
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
           std::move(complete), settings.providerType, settings.name, int(settings.enabled),
-          int(settings.searchable), settings.subreddit, settings.flair);
+          int(settings.searchable), settings.subreddit, settings.flair, settings.retriever, settings.accessMethod);
 }
 
 void SourceSettingsRepository::Update(SourceInstanceId id, const SourceSettings& settings, Completion complete) const
 {
-    Query(client_, "UPDATE source_instances SET provider_type = ?, name = ?, enabled = ?, searchable = ?, subreddit = ?, flair = ? "
+    Query(client_, "UPDATE source_instances SET provider_type = ?, name = ?, enabled = ?, searchable = ?, subreddit = ?, flair = ?, retriever = ?, access_method = ? "
                    "WHERE id = ? RETURNING *",
           std::move(complete), settings.providerType, settings.name, int(settings.enabled), int(settings.searchable),
-          settings.subreddit, settings.flair, id);
+          settings.subreddit, settings.flair, settings.retriever, settings.accessMethod, id);
 }
 
 void SourceSettingsRepository::Delete(SourceInstanceId id, Completion complete) const

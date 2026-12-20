@@ -1,5 +1,6 @@
 #include "SourceSettingsService.h"
 #include "Providers/SourceProviderRegistry.h"
+#include "Retrieval/Retriever.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -52,6 +53,10 @@ void ValidateSourceSettings(SourceSettings& settings)
 {
     const auto* provider = FindSourceProvider(settings.providerType);
     if (!provider) throw std::invalid_argument("Unknown source provider.");
+    if (settings.retriever != "curl" && settings.retriever != "curl-impersonate")
+        throw std::invalid_argument("Unknown retriever.");
+    if (settings.accessMethod != "public_web" && (settings.providerType != "reddit" || settings.accessMethod != "official_api"))
+        throw std::invalid_argument("Invalid access method.");
     Trim(settings.name);
     if (settings.name.empty()) throw std::invalid_argument("Source name is required.");
     ValidateText(settings.name, 200, "Source name must be at most 200 UTF-8 bytes with no control characters.");

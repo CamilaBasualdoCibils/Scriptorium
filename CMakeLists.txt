@@ -42,6 +42,7 @@ install(CODE "
 install(DIRECTORY "${WEB_OUTPUT_DIR}/" DESTINATION "${CMAKE_INSTALL_DATADIR}/scriptorium/web")
 configure_file(config.toml "${CMAKE_CURRENT_BINARY_DIR}/share/scriptorium/config.toml" COPYONLY)
 install(FILES config.toml DESTINATION "${CMAKE_INSTALL_DATADIR}/scriptorium")
+include(CMake/CurlImpersonate.cmake)
 add_subdirectory(Source)
 if(BUILD_TESTING)
     add_subdirectory(Tests)

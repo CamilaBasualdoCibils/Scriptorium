@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Settings/SourceInstance.h"
+#include "Retrieval/Retriever.h"
 
 #include <functional>
 #include <optional>
@@ -26,6 +27,9 @@ struct SearchRequest {
     std::string subreddit;
     std::string flair;
     std::stop_token cancellation;
+    std::string retriever{"curl"};
+    std::string accessMethod{"public_web"};
+    Retrieve retrieve;
 };
 
 struct SearchSource {
@@ -78,6 +82,8 @@ struct SearchSourceStatus {
     std::string providerType;
     std::string subreddit;
     std::string flair;
+    std::string retriever{"curl"};
+    std::string accessMethod{"public_web"};
 };
 
 struct SearchResponse {

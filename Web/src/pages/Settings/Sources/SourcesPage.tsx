@@ -146,6 +146,10 @@ export default function SourcesPage() {
                       {source.searchable ? 'Search enabled' : 'Search disabled'}
                     </Badge>
                   </Group>
+                  <Text size="sm" c="dimmed">{source.retriever === 'curl' ? 'cURL' : 'cURL Impersonate'}
+                    {source.providerType === 'reddit' && (source.accessMethod === 'official_api' ? ' · Official API' : ' · Public Web')}
+                  </Text>
+                  {source.searchAvailability === 'blocked' && <Text size="sm" c="orange">Search blocked. Check retrieval and access settings.</Text>}
                   <Text size="sm">Acquisition: {provider?.implemented ? 'Unavailable' : 'Not implemented'}</Text>
                   {provider?.requiresLlmParser && !source.parserProfileId &&
                     <Text size="sm" c="dimmed">Requires an LLM parser profile</Text>}

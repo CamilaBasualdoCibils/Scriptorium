@@ -24,3 +24,13 @@ add_test(NAME RedditDiscovery COMMAND scriptorium_test_RedditDiscovery)
 add_test(NAME GroupingCollisionExpectedFailure COMMAND scriptorium_test_RedditDiscovery known-collision)
 set_tests_properties(RedditDiscovery GroupingCollisionExpectedFailure PROPERTIES TIMEOUT 120)
 set_tests_properties(GroupingCollisionExpectedFailure PROPERTIES WILL_FAIL TRUE LABELS "known-expected-failure")
+
+add_executable(scriptorium_test_Retrieval RetrievalTests.cpp)
+target_link_libraries(scriptorium_test_Retrieval PRIVATE scriptorium_discovery Threads::Threads)
+add_test(NAME Retrieval COMMAND scriptorium_test_Retrieval)
+set_tests_properties(Retrieval PROPERTIES TIMEOUT 120)
+
+if(SCRIPTORIUM_CURL_IMPERSONATE)
+    add_test(NAME RetrievalBothBackends COMMAND scriptorium_test_Retrieval both)
+    set_tests_properties(RetrievalBothBackends PROPERTIES TIMEOUT 120)
+endif()

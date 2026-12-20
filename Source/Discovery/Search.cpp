@@ -14,7 +14,8 @@ namespace Scriptorium {
 SearchAvailability GetSearchAvailability(const SourceInstance& source)
 {
     if (!source.settings.enabled || !source.settings.searchable) return SearchAvailability::Disabled;
-    if (source.settings.providerType == "reddit" && !RedditAccessConfigured()) return SearchAvailability::Blocked;
+    if (!RetrieverAvailable(source.settings.retriever)) return SearchAvailability::Blocked;
+    if (source.settings.providerType == "reddit" && !RedditAccessConfigured(source.settings.accessMethod)) return SearchAvailability::Blocked;
     const auto* provider = FindSourceProvider(source.settings.providerType);
     if (provider && provider->searchImplemented) return SearchAvailability::Available;
     return SearchAvailability::NotImplemented;
@@ -142,9 +143,9 @@ SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<cons
         if (availability != SearchAvailability::Available && availability != SearchAvailability::Blocked) continue;
         if (!request.sources.empty() && std::ranges::find(request.sources, source.id) == request.sources.end()) continue;
         SearchSourceStatus status{source.id, source.settings.name, std::string(SearchAvailabilityCode(availability)),
-            {}, source.settings.providerType, source.settings.subreddit, source.settings.flair};
+            {}, source.settings.providerType, source.settings.subreddit, source.settings.flair, source.settings.retriever, source.settings.accessMethod};
         if (availability == SearchAvailability::Blocked)
-            status.message = "Approved Reddit OAuth access is not configured.";
+            status.message = !RetrieverAvailable(source.settings.retriever) ? "Selected retriever is unavailable." : "Reddit Official API credentials are not configured.";
         else if (source.settings.providerType == "reddit" && request.page != 1)
         {
             status.status = "ineligible";
@@ -166,6 +167,8 @@ struct SearchBatch {
     std::string providerType;
     std::string subreddit;
     std::string flair;
+    std::string retriever;
+    std::string accessMethod;
     std::vector<std::size_t> statuses;
     std::vector<SearchSource> sources;
     std::optional<ProviderSearchPage> page;
@@ -227,7 +230,7 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
         auto& batches = pending->batches;
         auto batch = std::ranges::find_if(batches, [&](const auto& entry) {
             return entry.providerType == status.providerType && entry.subreddit == status.subreddit &&
-                   entry.flair == status.flair;
+                   entry.flair == status.flair && entry.retriever == status.retriever && entry.accessMethod == status.accessMethod;
         });
         if (batch == batches.end())
         {
@@ -237,7 +240,7 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
                 status.message = "This provider could not be scheduled for search.";
                 continue;
             }
-            batches.push_back({status.providerType, status.subreddit, status.flair, {}, {}, std::nullopt});
+            batches.push_back({status.providerType, status.subreddit, status.flair, status.retriever, status.accessMethod, {}, {}, std::nullopt});
             batch = std::prev(batches.end());
         }
         batch->statuses.push_back(index);
@@ -253,6 +256,9 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
         auto scoped = request;
         scoped.subreddit = batch.subreddit;
         scoped.flair = batch.flair;
+        scoped.retriever = batch.retriever;
+        scoped.accessMethod = batch.accessMethod;
+        scoped.retrieve = MakeRetriever(batch.retriever);
         providers.at(batch.providerType)(scoped,
             [pending, index, limit = request.limit, page = request.page](
                 std::optional<ProviderSearchPage> result, std::string error) {

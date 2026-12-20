@@ -9,6 +9,7 @@
 #include "Server/SearchController.h"
 #include "Providers/RoyalRoad/RoyalRoadSearch.h"
 #include "Providers/Reddit/RedditDiscovery.h"
+#include "Retrieval/Retriever.h"
 #include "Server/InferenceSettingsController.h"
 
 #include <cstdlib>
@@ -62,7 +63,7 @@ bool IsFrontendRoute(std::string_view path)
     if (path.size() > 1 && path.ends_with('/'))
         path.remove_suffix(1);
     return path == "/" || path == "/library" || path == "/activity" || path == "/settings" ||
-           path == "/settings/sources" || path == "/settings/inference";
+           path == "/settings/sources" || path == "/settings/inference" || path == "/settings/retrievers";
 }
 
 drogon::HttpResponsePtr Error(drogon::HttpStatusCode status, bool api)
@@ -111,7 +112,7 @@ int Run(int argc, char** argv)
     TemporaryDirectory temporaryDirectory(config.cachePath);
     DatabaseService database(config.database.path);
     const SourceSettingsController sourceSettings(database.Client());
-    const SearchController search(database.Client(), {{"royalroad", MakeRoyalRoadSearch(MakeRoyalRoadHttpTransport())},
+    const SearchController search(database.Client(), {{"royalroad", MakeRoyalRoadSearch()},
         {"reddit", MakeRedditDiscovery(database.Client())}});
     const InferenceSettingsController inferenceSettings(database.Client());
     spdlog::info("Filesystem content store: {}; cache: {}", config.contentStore.path.string(), config.cachePath.string());
@@ -139,6 +140,22 @@ int Run(int argc, char** argv)
             const auto& path = request->path();
             if (IsApi(path))
             {
+                if (path == "/api/v1/retrievers")
+                {
+                    if (request->method() != drogon::Get) return respond(Error(drogon::k405MethodNotAllowed, true));
+                    Json::Value entries(Json::arrayValue);
+                    for (const auto& descriptor : Retrievers())
+                    {
+                        Json::Value item;
+                        item["id"] = std::string(descriptor.id);
+                        item["name"] = std::string(descriptor.name);
+                        item["available"] = descriptor.available;
+                        item["http"] = descriptor.http;
+                        item["sessions"] = descriptor.sessions;
+                        entries.append(std::move(item));
+                    }
+                    return respond(drogon::HttpResponse::newHttpJsonResponse(entries));
+                }
                 if (sourceSettings.Handle(request, respond)) return;
                 if (path == "/api/v1/search") return search.Handle(request, respond);
                 if (path == "/api/v1/settings/inference") return inferenceSettings.Handle(request, respond);

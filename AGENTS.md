@@ -11,7 +11,7 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 - Use vcpkg manifest mode for C++ dependencies, with a checked-in vcpkg.json and a real, immutable builtin-baseline. Use the vcpkg CMake toolchain from VCPKG_ROOT. Pin the vcpkg revision used for Docker and CI to the same baseline.
 - Use spdlog for all first-party C++ logging and enable Trantor’s spdlog integration for Drogon logs.
 - Include Drogon with SQLite support, tomlplusplus for typed configuration, and OpenSSL for SHA-256 as native dependencies. Do not include llama.cpp or other inference runtimes by default; inference will use an optional external HTTP service. Check the package's exported CMake targets against the pinned port; use find_package and target_link_libraries rather than assuming target names.
-- Do not use FetchContent, vendored native source trees, or Python environments to replace vcpkg. If a required port is unavailable, report the blocker before choosing an alternative.
+- Keep standard native dependencies in vcpkg. The user-authorized curl-impersonate exception uses a pinned ExternalProject build and a private helper process. Do not use vendored native source trees or Python environments to replace vcpkg. If a required port is unavailable, report the blocker before choosing an alternative.
 - Use React, TypeScript, Vite and Mantine on the frontend. npm is the JavaScript dependency manager; commit package-lock.json and use npm ci for reproducible builds.
 - Do not introduce other UI libraries, state frameworks or backend dependencies unless a task needs them.
 
@@ -42,7 +42,9 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 - Use the shared settings save and navigation warning UI on settings pages. Inference settings store external server configurations. The enabled flag is a preference and does not establish connectivity.
 
-- Reddit discovery requires approved OAuth access and one explicit Searching permission on an eligible loopback Ollama provider. Keep model tools scoped to previously observed post metadata. Do not request Reddit prose or comments for discovery. Cross-provider title and author matching is provisional.
+- Reddit discovery uses the selected Public Web or Official API mode, with API credentials required only in Official API mode, and one explicit Searching permission on an eligible loopback Ollama provider. Keep model tools scoped to previously observed post metadata. Do not request Reddit prose or comments for discovery. Cross-provider title and author matching is provisional.
+
+- Source network requests use the selected retriever through the discovery coordinator. Preserve typed failures, credential separation, and authorization requirements across access methods.
 
 ## Future boundaries (do not implement until requested)
 

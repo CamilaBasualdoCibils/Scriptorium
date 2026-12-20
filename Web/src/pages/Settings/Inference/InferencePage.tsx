@@ -142,7 +142,7 @@ export default function InferencePage() {
                       <Switch label="Searching" checked={provider.tasks.includes('searching')}
                         onChange={(event) => update(provider.id, { tasks: event.currentTarget.checked ? ['searching'] : [] })} />
                       {provider.tasks.includes('searching') && (
-                        <TextInput label="Search model" placeholder="qwen3:4b-instruct" maxLength={150}
+                        <TextInput label="Search model" required placeholder="qwen3:4b-instruct" maxLength={150}
                           description="Reddit discovery uses one enabled local Ollama provider with a tool-capable model."
                           value={provider.searchModel} onChange={(event) => update(provider.id, { searchModel: event.currentTarget.value })} />
                       )}

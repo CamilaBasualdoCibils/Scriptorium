@@ -12,6 +12,7 @@ namespace Scriptorium {
 std::optional<SearchModel> ResolveSearchModel(const Json::Value& providers, std::string& reason)
 {
     std::optional<SearchModel> selected;
+    bool missingModel = false;
     static const std::regex localEndpoint(R"(^http://(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?/?$)");
     static const std::regex localTag(R"(^[A-Za-z0-9_.:/-]{1,150}$)");
     if (providers.isArray())
@@ -23,6 +24,7 @@ std::optional<SearchModel> ResolveSearchModel(const Json::Value& providers, std:
                 continue;
             auto endpoint = item["endpoint"].asString();
             auto model = item["searchModel"].asString();
+            if (model.empty()) missingModel = true;
             if (!std::regex_match(endpoint, localEndpoint) || !std::regex_match(model, localTag) ||
                 model.ends_with("-cloud") || model.ends_with(":cloud") || model.ends_with("-remote")) continue;
             if (selected)
@@ -33,7 +35,9 @@ std::optional<SearchModel> ResolveSearchModel(const Json::Value& providers, std:
             if (endpoint.ends_with('/')) endpoint.pop_back();
             selected = SearchModel{std::move(endpoint), std::move(model), item["timeoutSeconds"].asUInt()};
         }
-    if (!selected) reason = "Configure one enabled local Ollama provider with Searching permission and a local model tag.";
+    if (!selected) reason = missingModel
+        ? "The Searching-enabled Ollama provider has no Search model. Enter a model tag in Settings → Inference and save."
+        : "Configure one enabled local Ollama provider with Searching permission and a local model tag.";
     return selected;
 }
 

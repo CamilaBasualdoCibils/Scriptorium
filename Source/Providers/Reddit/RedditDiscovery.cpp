@@ -55,10 +55,10 @@ private:
 
 ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
 {
-    auto worker = RedditAccessConfigured() ? std::make_shared<RedditWorker>() : nullptr;
+    auto worker = std::make_shared<RedditWorker>();
     return [settings = InferenceSettingsRepository(client), worker](const SearchRequest& request, ProviderSearchCompletion complete) {
-        if (!worker)
-            return complete(ProviderSearchPage{{}, false, "Approved Reddit API access is not configured.", true}, {});
+        if (!RedditAccessConfigured(request.accessMethod))
+            return complete(ProviderSearchPage{{}, false, "Reddit Official API credentials are not configured.", true}, {});
         settings.Get(
             [worker, request, complete](const drogon::orm::Result& rows) {
                 Json::Value providers;

@@ -15,6 +15,8 @@ struct SourceSettings {
     bool searchable{};
     std::string subreddit;
     std::string flair;
+    std::string retriever{"curl"};
+    std::string accessMethod{"public_web"};
 };
 
 struct SourceInstance {

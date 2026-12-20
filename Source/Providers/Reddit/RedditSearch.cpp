@@ -37,6 +37,11 @@ Json::Value Metadata(const RedditPost& post)
     json["title"] = post.title;
     json["author"] = post.author;
     json["createdUtc"] = Json::Int64(post.timestamp);
+    if (!post.navigationIds.empty())
+    {
+        json["navigationIds"] = Json::Value(Json::arrayValue);
+        for (const auto& id : post.navigationIds) json["navigationIds"].append(id);
+    }
     if (!post.flair.empty()) json["flair"] = post.flair;
     return json;
 }
@@ -80,6 +85,8 @@ ProviderSearchPage DiscoverReddit(const SearchRequest& request, const RedditTran
         observed.push_back(std::move(normalized));
     }
     if (observed.empty()) return {};
+    for (auto& post : observed)
+        std::erase_if(post.navigationIds, [&](const auto& id) { return !ids.contains(id); });
 
     const auto lookup = [&](std::string_view id) -> const RedditPost* {
         const auto found = std::ranges::find(observed, id, &RedditPost::id);

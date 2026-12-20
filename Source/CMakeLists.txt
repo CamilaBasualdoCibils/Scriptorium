@@ -3,6 +3,7 @@ find_package(tomlplusplus CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(LibXml2 CONFIG REQUIRED)
+find_package(CURL CONFIG REQUIRED)
 
 add_library(scriptorium_storage STATIC
     Configuration.cpp
@@ -18,16 +19,21 @@ target_link_libraries(scriptorium_storage
 
 add_library(scriptorium_discovery STATIC
     Discovery/Search.cpp
+    Retrieval/Retriever.cpp
+    Retrieval/CurlRetriever.cpp
+    Retrieval/CurlImpersonateRetriever.cpp
+    Retrieval/RetrieverWire.cpp
     Inference/Analysis.cpp
     Inference/OllamaSearch.cpp
     Providers/Reddit/RedditTransport.cpp
+    Providers/Reddit/RedditWebParser.cpp
     Providers/Reddit/RedditSearch.cpp
     Providers/Reddit/RedditDiscovery.cpp
     Providers/RoyalRoad/RoyalRoadSearchParser.cpp
     Providers/RoyalRoad/RoyalRoadSourceProvider.cpp
 )
 target_include_directories(scriptorium_discovery PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(scriptorium_discovery PUBLIC Drogon::Drogon spdlog::spdlog PRIVATE LibXml2::LibXml2)
+target_link_libraries(scriptorium_discovery PUBLIC Drogon::Drogon spdlog::spdlog PRIVATE LibXml2::LibXml2 CURL::libcurl)
 
 add_executable(scriptorium Main.cpp Server/SourceSettingsController.cpp Settings/SourceSettingsService.cpp
     Server/InferenceSettingsController.cpp Settings/InferenceProviderSettings.cpp Server/SearchController.cpp)
@@ -39,3 +45,35 @@ target_compile_definitions(scriptorium PRIVATE
     $<$<CONFIG:Release>:SCRIPTORIUM_REQUIRE_WEB>
 )
 install(TARGETS scriptorium RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+
+if(SCRIPTORIUM_CURL_IMPERSONATE)
+    find_package(jsoncpp CONFIG REQUIRED)
+    add_executable(scriptorium_curl_impersonate
+        Retrieval/CurlImpersonateHelper.cpp
+        Retrieval/CurlImpersonateRetriever.cpp
+        Retrieval/Retriever.cpp
+        Retrieval/RetrieverWire.cpp
+        Retrieval/CurlRetriever.cpp
+    )
+    target_include_directories(scriptorium_curl_impersonate PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Use the fork's headers and shared library only in this private process.
+    target_include_directories(scriptorium_curl_impersonate BEFORE PRIVATE "${SCRIPTORIUM_IMPERSONATE_PREFIX}/include")
+    target_link_libraries(scriptorium_curl_impersonate PRIVATE
+        "${SCRIPTORIUM_IMPERSONATE_LIBRARY}" JsonCpp::JsonCpp)
+    target_compile_definitions(scriptorium_curl_impersonate PRIVATE SCRIPTORIUM_IMPERSONATE_HELPER)
+    set_target_properties(scriptorium_curl_impersonate PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        BUILD_RPATH "${SCRIPTORIUM_IMPERSONATE_PREFIX}/lib"
+        INSTALL_RPATH "$ORIGIN/../../${CMAKE_INSTALL_LIBDIR}/scriptorium")
+    add_dependencies(scriptorium_curl_impersonate curl_impersonate_native)
+    add_dependencies(scriptorium_discovery scriptorium_curl_impersonate)
+    target_compile_definitions(scriptorium_discovery PRIVATE
+        SCRIPTORIUM_CURL_IMPERSONATE
+        SCRIPTORIUM_IMPERSONATE_BUILD_LIBRARY="${SCRIPTORIUM_IMPERSONATE_LIBRARY}"
+        SCRIPTORIUM_IMPERSONATE_INSTALL_LIBRARY="${CMAKE_INSTALL_LIBDIR}/scriptorium/libcurl-impersonate.so"
+        SCRIPTORIUM_IMPERSONATE_BUILD_HELPER="${CMAKE_BINARY_DIR}/bin/scriptorium_curl_impersonate"
+        SCRIPTORIUM_IMPERSONATE_INSTALL_HELPER="${CMAKE_INSTALL_LIBEXECDIR}/scriptorium/scriptorium_curl_impersonate"
+    )
+    install(TARGETS scriptorium_curl_impersonate RUNTIME DESTINATION "${CMAKE_INSTALL_LIBEXECDIR}/scriptorium")
+endif()

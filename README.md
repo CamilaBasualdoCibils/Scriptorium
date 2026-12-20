@@ -134,24 +134,61 @@ In **Settings → Inference**, save an enabled Ollama provider at
 concurrent request. Discovery uses context 8192, temperature 0.1, up to 10
 model requests and 20 application tool executions per analysis.
 
-Only after obtaining Reddit approval covering this application's API search
-and local inference use, supply these variables in the backend environment:
+### Retrieval backends and Reddit access methods
 
-- `SCRIPTORIUM_REDDIT_APPROVED=1`
-- `SCRIPTORIUM_REDDIT_ACCESS_TOKEN` with a valid approved OAuth bearer token
-- `SCRIPTORIUM_REDDIT_USER_AGENT` with the approved, identifying user agent
+**Settings → Retrievers** lists built-in backends and availability. Each source
+has a **Retriever** setting, defaulting to cURL. Standard retrieval uses pinned
+libcurl 8.22.0#1 (OpenSSL and c-ares), TLS verification, bounded sizes and
+deadlines, same-origin GET redirects and per-domain request throttling.
+cURL Impersonate is enabled by default on Linux and built from lexiforest
+commit `a30b3d8f82ba4f113563713dc6615b9cc3e0a61a` using CMake
+`ExternalProject_Add`. Its dependencies are pinned with upstream SHA-256 hashes.
+Standard libcurl continues to use the vcpkg manifest.
 
-The backend uses the OAuth API and does not refresh tokens. It requests up to
-25 scoped post metadata records on the first search page. Tools can only read
-and filter metadata already retrieved in that scope. The Ollama readiness
-check precedes Reddit retrieval. Reddit prose and comments are not sent to the
-model. Keep the bearer token out of source files and frontend settings.
-See [Reddit Data API Terms](https://redditinc.com/policies/data-api-terms).
+The fork runs in a private native helper, `scriptorium_curl_impersonate`, which
+links only the fork's libcurl. The main server links vcpkg libcurl. The helper
+uses the native `curl_easy_impersonate` API with the `chrome124` profile,
+preserves TLS verification, and runs the same request validation, redirect,
+size and deadline logic. The server shares domain throttling across both
+backends. Cancellation terminates and reaps only the request's helper.
+Anonymous private files carry binary-safe requests and responses; credentials
+are absent from command arguments. No background service is required.
 
-To run the opt-in smoke test, save an enabled **Reddit** source with **Enable
-Search** and subreddit `HFY`, then search for **Nature Of Predators**. Look for
-**The Nature of Predators** by **SpacePaladin15**. Include Royal Road in the
-smoke test only with authorized access.
+Both CMake presets and the Docker build include the helper and private shared
+library. Install with `cmake --install` to keep them alongside the server.
+To build with only standard cURL, configure
+`-DSCRIPTORIUM_CURL_IMPERSONATE=OFF`. The registry reports actual availability
+and unavailable selection returns an error without a fallback.
+Native fork build requirements are Git, C/C++ compilers, CMake, Ninja, make,
+patch, and access to the pinned dependency downloads. The Docker builder
+installs these tools.
+
+Reddit parser failures report the HTTP status/content type, bounded page title,
+response size and number of recognized result elements. Known access,
+verification and login pages receive a specific diagnostic. The response body,
+request credentials and cookies are excluded from diagnostics.
+
+Reddit sources offer two access methods:
+
+- **Public Web (Accountless)** defaults for new sources and requires no
+  environment variables.
+- **Official API** requires a valid OAuth bearer token in `SCRIPTORIUM_REDDIT_ACCESS_TOKEN`, and an identifying
+  `SCRIPTORIUM_REDDIT_USER_AGENT`. Replace expired tokens externally.
+  Existing enabled searchable Reddit sources migrate to Official API;
+  unconfigured sources default to Public Web.
+
+Keep tokens outside repository files. Settings responses never return them.
+Both access methods use the existing bounded metadata analysis pipeline.
+The Web parser recognizes structured listing markup; unexpected content and
+access interstitials fail explicitly. Obtain approval covering the selected
+access method and inference use. See [Reddit Data API Terms](https://redditinc.com/policies/data-api-terms).
+Royal Road live requests require `SCRIPTORIUM_ROYALROAD_APPROVED=1` once
+permission has been obtained.
+
+For the opt-in smoke test, configure HFY, Public Web, cURL and a Searching-enabled
+Ollama model, then search for **Nature Of Predators**. Look for **The Nature of
+Predators** by **SpacePaladin15**. Default tests use synthetic HTML and JSON
+with fake inference and no external requests.
 
 Cross-provider groups with matching normalized titles and authors are marked
 **Provisional match**. The offline CTest case
@@ -455,3 +492,39 @@ network-enabled terminal.
   unverified for TASK-002. Docker daemon access is denied, so image and volume
   recreation tests are also unverified. No root-level application data was
   initialized during these tests.
+
+### TASK-006 validation record
+
+- Debug and Release builds used the pinned vcpkg dependencies in
+  `build/task004-debug` and `build/task003-release`. Standard libcurl and
+  the existing frontend built successfully.
+- `ctest --test-dir build/task004-debug --output-on-failure` and the equivalent
+  Release command passed all seven entries, including the previous expected
+  grouping failure.
+- `build/task004-debug/Tests/scriptorium_test_Retrieval loopback` passed against
+  an isolated local HTTP fixture, covering binary bytes, repeated headers,
+  POST, denial handling, same-origin redirect and size/request limits.
+- Loopback API checks passed retriever listing, persisted source selection,
+  access-method defaults, blocked discovery, health and frontend routing.
+  GDB breakpoint, Vite proxy and `bash Development/ollama-dev.sh --check`
+  passed. The VS Code compound itself was not launched.
+- Docker build was blocked by daemon socket permissions. cURL Impersonate
+  integration was subsequently completed using the pinned CMake source build
+  and private helper described above. The official API token lifecycle still uses external
+  provisioning, and the Web parser is validated only with synthetic markup.
+  Live HFY and Royal Road discovery were not attempted without approval.
+
+### Completed cURL Impersonate validation
+
+The pinned source build and private helper passed Debug and Release builds.
+Both configurations passed all eight CTest entries, including
+`RetrievalBothBackends`, which runs both actual implementations concurrently
+against controlled HTTP fixtures. Coverage includes binary responses, repeated
+headers, POST, redirects, error status mappings, Retry-After, response and
+request limits, active cancellation, deadlines, and shared domain concurrency.
+
+The `SCRIPTORIUM_CURL_IMPERSONATE=OFF` build passed its seven tests. Installed
+Release tests passed using the installed helper and its relative runtime library
+path. The Docker image `scriptorium:curl-impersonate-check` built successfully;
+its packaged helper performed a real controlled HTTP request. Live provider
+requests were outside this verification.

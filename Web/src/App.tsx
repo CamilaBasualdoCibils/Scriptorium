@@ -5,10 +5,12 @@ import { NavLink as RouterNavLink, Navigate, Route, Routes, useLocation } from '
 import Dashboard from './pages/Dashboard';
 import LibraryPage from './pages/LibraryPage';
 import InferencePage from './pages/Settings/Inference/InferencePage';
+import RetrieversPage from './pages/Settings/RetrieversPage';
 import SourcesPage from './pages/Settings/Sources/SourcesPage';
 
 const settingsNavigation = [
   { label: 'Sources', path: '/settings/sources' },
+  { label: 'Retrievers', path: '/settings/retrievers' },
   { label: 'Inference', path: '/settings/inference' },
 ];
 
@@ -62,6 +64,7 @@ export default function App() {
           <Route path="/activity" element={<Title order={1}>Activity</Title>} />
           <Route path="/settings" element={<Navigate replace to="/settings/sources" />} />
           <Route path="/settings/sources" element={<SourcesPage />} />
+          <Route path="/settings/retrievers" element={<RetrieversPage />} />
           <Route path="/settings/inference" element={<InferencePage />} />
           <Route path="*" element={<Title order={1}>Page not found</Title>} />
         </Routes>

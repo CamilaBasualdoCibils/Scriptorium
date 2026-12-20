@@ -19,6 +19,8 @@ export interface SourceSettings {
   name: string;
   enabled: boolean;
   searchable: boolean;
+  retriever: string;
+  accessMethod: string;
   configuration: { subreddit?: string; flair?: string };
 }
 
@@ -44,9 +46,20 @@ export const saveSource = (settings: SourceSettings, id?: string) =>
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       providerType: settings.providerType, name: settings.name, enabled: settings.enabled,
-      searchable: settings.searchable, configuration: settings.configuration,
+      searchable: settings.searchable, retriever: settings.retriever, accessMethod: settings.accessMethod, configuration: settings.configuration,
     }),
   });
 
 export const deleteSource = (id: string) =>
   request<void>(`${sourcesPath}/${id}`, { method: 'DELETE' });
+
+export interface Retriever {
+  id: string;
+  name: string;
+  available: boolean;
+  http: boolean;
+  sessions: boolean;
+}
+
+export const listRetrievers = (signal: AbortSignal) =>
+  request<Retriever[]>('/api/v1/retrievers', { signal });

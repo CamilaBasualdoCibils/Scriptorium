@@ -1,5 +1,5 @@
 #include "RedditSearch.h"
-#include "Network/DiscoveryHttp.h"
+
 
 #include <drogon/HttpClient.h>
 #include <algorithm>
@@ -28,9 +28,10 @@ bool Word(std::string_view text, std::size_t limit)
 
 } // namespace
 
-bool RedditAccessConfigured()
+bool RedditAccessConfigured(std::string_view accessMethod)
 {
-    return Credentials("SCRIPTORIUM_REDDIT_APPROVED") == "1" &&
+    if (accessMethod == "public_web") return true;
+    return accessMethod == "official_api" &&
         !Credentials("SCRIPTORIUM_REDDIT_ACCESS_TOKEN").empty() &&
         !Credentials("SCRIPTORIUM_REDDIT_USER_AGENT").empty();
 }
@@ -59,13 +60,13 @@ std::vector<RedditPost> ParseRedditListing(const Json::Value& response)
 
 RedditTransport MakeRedditTransport()
 {
-    return [lastRequest = AnalysisDeadline{}](const SearchRequest& search, AnalysisDeadline deadline, std::stop_token stop) mutable {
-        if (!RedditAccessConfigured()) throw std::runtime_error("Approved Reddit API access is not configured.");
+    return [](const SearchRequest& search, AnalysisDeadline deadline, std::stop_token stop) mutable {
+        if (!RedditAccessConfigured(search.accessMethod)) throw std::runtime_error("Reddit Official API credentials are not configured.");
         if (!Word(search.subreddit, 21) || (!search.author.empty() && !Word(search.author, 32)))
             throw std::runtime_error("Invalid subreddit or Reddit author.");
         const auto now = AnalysisClock::now();
         const auto seconds = std::chrono::duration<double>(deadline - now).count();
-        if (seconds <= 0 || now - lastRequest < std::chrono::seconds(2))
+        if (seconds <= 0)
             throw std::runtime_error("Reddit search is rate limited. Try again shortly.");
 
         std::string query;
@@ -78,29 +79,43 @@ RedditTransport MakeRedditTransport()
         query = query.empty() ? "" : "title:\"" + query + "\"";
         if (!search.author.empty()) query += (query.empty() ? "author:" : " author:") + search.author;
 
-        auto request = drogon::HttpRequest::newHttpRequest();
-        request->setMethod(drogon::Get);
-        request->setPath("/r/" + search.subreddit + "/search");
-        request->setParameter("q", query);
-        request->setParameter("restrict_sr", "on");
-        request->setParameter("type", "link");
-        request->setParameter("limit", "25");
-        request->setParameter("sort", "relevance");
-        request->addHeader("Authorization", "Bearer " + Credentials("SCRIPTORIUM_REDDIT_ACCESS_TOKEN"));
-        request->addHeader("User-Agent", Credentials("SCRIPTORIUM_REDDIT_USER_AGENT"));
-        request->addHeader("Accept", "application/json");
-        auto client = drogon::HttpClient::newHttpClient("https://oauth.reddit.com");
-        lastRequest = now;
-        const auto [status, reply] = WaitForDiscoveryHttp(client, request, std::min(12.0, seconds), stop);
-        if (status != drogon::ReqResult::Ok || !reply)
-            throw std::runtime_error("Reddit API did not respond.");
-        if (reply->statusCode() != drogon::k200OK)
-            throw std::runtime_error("Reddit API returned HTTP " + std::to_string(reply->statusCode()) + ".");
-        if (reply->body().size() > 1024 * 1024)
-            throw std::runtime_error("Reddit response exceeds the size limit.");
-        const auto json = reply->getJsonObject();
-        if (!json) throw std::runtime_error("Invalid Reddit response.");
-        return ParseRedditListing(*json);
+        const bool api = search.accessMethod == "official_api";
+        RetrieverRequest request;
+        request.url = std::string(api ? "https://oauth.reddit.com" : "https://www.reddit.com") +
+            "/r/" + search.subreddit + "/search/?q=" + EncodeQuery(query) +
+            "&restrict_sr=on&type=link&limit=25&sort=relevance";
+        request.deadline = std::min(deadline, now + std::chrono::seconds(12));
+        request.cancellation = stop;
+        request.maxBytes = 1024 * 1024;
+        request.headers.emplace_back("Accept", api ? "application/json" : "text/html");
+        request.headers.emplace_back("User-Agent", api ? Credentials("SCRIPTORIUM_REDDIT_USER_AGENT") : "Scriptorium/0.1 (authorized discovery)");
+        if (api) request.headers.emplace_back("Authorization", "Bearer " + Credentials("SCRIPTORIUM_REDDIT_ACCESS_TOKEN"));
+        if (!search.retrieve) throw std::runtime_error("Selected retriever unavailable.");
+        const auto result = search.retrieve(request);
+        if (const auto* error = std::get_if<RetrieverError>(&result)) throw std::runtime_error(error->message);
+        const auto& reply = std::get<RetrieverResponse>(result);
+        if (!api)
+        {
+            try { return ParseRedditWeb(reply.body); }
+            catch (const std::exception& error)
+            {
+                std::string contentType = "(missing)";
+                for (const auto& [name, value] : reply.headers)
+                    if (name == "content-type")
+                    {
+                        const auto semicolon = value.find(';');
+                        const auto type = value.substr(0, semicolon);
+                        if (type.size() < 80 && type.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-+") == std::string::npos)
+                            contentType = type;
+                    }
+                throw std::runtime_error(std::string(error.what()) + " HTTP=" +
+                    std::to_string(reply.status) + "; content-type=" + contentType + ".");
+            }
+        }
+        Json::Value json;
+        Json::Reader reader;
+        if (!reader.parse(reply.body, json, false)) throw std::runtime_error("Invalid Reddit response.");
+        return ParseRedditListing(json);
     };
 }
 
