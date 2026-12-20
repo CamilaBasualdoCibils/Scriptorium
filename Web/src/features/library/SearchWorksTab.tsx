@@ -11,18 +11,22 @@ import { initialPublicationSelection } from './publicationDisplay';
 
 export default function SearchWorksTab({ active }: { active: boolean }) {
   const [query, setQuery] = useState('');
+  const [author, setAuthor] = useState('');
   const [sourceIds, setSourceIds] = useState<string[]>([]);
   const [sources, setSources] = useState<SourceInstance[]>();
   const [sourceError, setSourceError] = useState('');
   const [sourceAttempt, setSourceAttempt] = useState(0);
   const [response, setResponse] = useState<SearchResponse>();
-  const [submitted, setSubmitted] = useState<{ title: string; sources: string[]; page: number }>();
+  const [submitted, setSubmitted] = useState<{ title: string; author: string; sources: string[]; page: number }>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<SearchResultGroup>();
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const request = useRef<AbortController | null>(null);
   const eligible = sources?.filter((source) => source.searchAvailability === 'available') ?? [];
+  const authorSupported = eligible.some((source) =>
+    source.providerType === 'reddit' && (!sourceIds.length || sourceIds.includes(source.id)));
+  const blockedReddit = sources?.some((source) => source.searchAvailability === 'blocked');
 
   useEffect(() => {
     if (!active) return;
@@ -44,28 +48,30 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
     event.preventDefault();
     if (!eligible.length) return;
     const title = query.trim();
-    if (!title || new TextEncoder().encode(title).length > 300) {
+    const authorCriterion = authorSupported ? author.trim() : '';
+    if ((!title && !authorCriterion) || new TextEncoder().encode(title).length > 300 ||
+      new TextEncoder().encode(authorCriterion).length > 32) {
       request.current?.abort();
       setLoading(false);
       setResponse(undefined);
       setSubmitted(undefined);
-      setError('Enter a title query of at most 300 UTF-8 bytes.');
+      setError(authorSupported ? 'Enter a title, a Reddit author, or both.' : 'Enter a title query of at most 300 UTF-8 bytes.');
       return;
     }
-    void runSearch(title, sourceIds, 1);
+    void runSearch(title, authorCriterion, sourceIds, 1);
   }
 
-  async function runSearch(title: string, sources: string[], page: number) {
+  async function runSearch(title: string, author: string, sources: string[], page: number) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    setSubmitted({ title, sources, page });
+    setSubmitted({ title, author, sources, page });
     setLoading(true);
     setResponse(undefined);
     setError('');
     setSelections({});
     try {
-      const next = await searchWorks(title, sources, page, controller.signal);
+      const next = await searchWorks(title, author, sources, page, controller.signal);
       if (!controller.signal.aborted) setResponse(next);
     } catch (failure) {
       if (!controller.signal.aborted) setError(requestError(failure));
@@ -85,8 +91,11 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
         <Stack>
           <form onSubmit={submit}>
             <Stack gap="xs">
-              <TextInput label="Search by title" type="search" required maxLength={300} value={query}
+              <TextInput label="Search by title" type="search" required={!authorSupported || !author.trim()} maxLength={300} value={query}
                 onChange={(event) => setQuery(event.currentTarget.value)} />
+              {authorSupported && <TextInput label="Reddit author" maxLength={32} value={author}
+                description="Royal Road is skipped when an author is specified."
+                onChange={(event) => setAuthor(event.currentTarget.value)} />}
               <Group align="end">
                 <MultiSelect label="Sources" placeholder={eligible.length ? 'All eligible sources' : 'No eligible sources'}
                   style={{ flex: 1 }} disabled={!eligible.length} value={sourceIds} onChange={setSourceIds}
@@ -105,11 +114,14 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
               }}>Retry loading sources</Button>
             </Group>
           </Alert>}
-          {!sourceError && sources && !eligible.length && (
+          {!sourceError && sources && !eligible.length && !blockedReddit && (
             <Alert color="yellow" title="Search unavailable">
-              Enable a Royal Road source and its Enable Search setting to search.
+              Enable a source and its Enable Search setting to search.
             </Alert>
           )}
+          {blockedReddit && !response && <Alert color="yellow" title="Reddit search unavailable">
+            Approved Reddit OAuth access is not configured.
+          </Alert>}
           {loading && <Loader size="sm" aria-label="Searching sources" />}
           {error && <Alert color="red" role="alert">{error}</Alert>}
           {response?.sourceStatuses.map((status) => {
@@ -123,14 +135,14 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
           {response?.message && <Text c="dimmed" role="status">{response.message}</Text>}
           {response && <SearchResults results={response.results} onSelect={setPreview} />}
           {submitted && (error || response?.sourceStatuses.some(({ status }) => status === 'failed')) && !loading && (
-            <Group><Button variant="light" onClick={() => void runSearch(submitted.title, submitted.sources, submitted.page)}>Retry search</Button></Group>
+            <Group><Button variant="light" onClick={() => void runSearch(submitted.title, submitted.author, submitted.sources, submitted.page)}>Retry search</Button></Group>
           )}
           {submitted && response && (submitted.page > 1 || response.nextPage) && (
             <Group justify="flex-end">
               <Button variant="default" disabled={submitted.page <= 1}
-                onClick={() => void runSearch(submitted.title, submitted.sources, submitted.page - 1)}>Previous page</Button>
+                onClick={() => void runSearch(submitted.title, submitted.author, submitted.sources, submitted.page - 1)}>Previous page</Button>
               {response.nextPage && <Button variant="light"
-                onClick={() => void runSearch(submitted.title, submitted.sources, submitted.page + 1)}>Next page</Button>}
+                onClick={() => void runSearch(submitted.title, submitted.author, submitted.sources, submitted.page + 1)}>Next page</Button>}
             </Group>
           )}
         </Stack>

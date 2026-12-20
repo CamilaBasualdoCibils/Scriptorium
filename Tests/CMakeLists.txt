@@ -14,3 +14,13 @@ foreach(test IN ITEMS ContentStore Configuration Database Search)
     endif()
     set_tests_properties(${test} PROPERTIES TIMEOUT 120)
 endforeach()
+
+add_executable(scriptorium_test_RedditDiscovery RedditDiscoveryTests.cpp
+    "${PROJECT_SOURCE_DIR}/Source/Server/InferenceSettingsController.cpp"
+    "${PROJECT_SOURCE_DIR}/Source/Settings/InferenceProviderSettings.cpp"
+)
+target_link_libraries(scriptorium_test_RedditDiscovery PRIVATE scriptorium_storage scriptorium_discovery Threads::Threads)
+add_test(NAME RedditDiscovery COMMAND scriptorium_test_RedditDiscovery)
+add_test(NAME GroupingCollisionExpectedFailure COMMAND scriptorium_test_RedditDiscovery known-collision)
+set_tests_properties(RedditDiscovery GroupingCollisionExpectedFailure PROPERTIES TIMEOUT 120)
+set_tests_properties(GroupingCollisionExpectedFailure PROPERTIES WILL_FAIL TRUE LABELS "known-expected-failure")

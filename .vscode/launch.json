@@ -50,6 +50,16 @@
       "presentation": {
         "hidden": true
       }
+    },
+    {
+      "name": "Scriptorium: Ollama (Optional)",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "bash Development/ollama-dev.sh",
+      "cwd": "${workspaceFolder}",
+      "presentation": {
+        "hidden": true
+      }
     }
   ],
   "compounds": [
@@ -58,6 +68,16 @@
       "configurations": [
         "Scriptorium: Backend (Prepared)",
         "Scriptorium: Frontend (Prepared)"
+      ],
+      "stopAll": true,
+      "preLaunchTask": "Scriptorium: Prepare Full Stack"
+    },
+    {
+      "name": "Full Stack + Ollama Qwen3 4B Instruct",
+      "configurations": [
+        "Scriptorium: Backend (Prepared)",
+        "Scriptorium: Frontend (Prepared)",
+        "Scriptorium: Ollama (Optional)"
       ],
       "stopAll": true,
       "preLaunchTask": "Scriptorium: Prepare Full Stack"

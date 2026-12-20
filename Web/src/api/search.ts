@@ -10,6 +10,7 @@ export interface PublicationMetrics {
   rating?: number;
   ratingScale?: number;
   updatedAt?: string;
+  publishedAtUtc?: number;
 }
 
 export interface PublicationCandidate {
@@ -26,6 +27,7 @@ export interface PublicationCandidate {
 
 export interface SearchResultGroup {
   transientResultId: string;
+  provisional?: boolean;
   publications: PublicationCandidate[];
 }
 
@@ -36,16 +38,16 @@ export interface SearchResponse {
   sourceStatuses: {
     sourceInstanceId: string;
     sourceName: string;
-    status: 'available' | 'success' | 'empty' | 'failed' | 'ineligible' | 'not_implemented' | 'disabled';
+    status: 'available' | 'success' | 'empty' | 'failed' | 'partial' | 'blocked' | 'ineligible' | 'not_implemented' | 'disabled';
     message?: string;
   }[];
 }
 
-export function searchWorks(query: string, sources: string[], page: number, signal: AbortSignal) {
+export function searchWorks(query: string, author: string, sources: string[], page: number, signal: AbortSignal) {
   return request<SearchResponse>('/api/v1/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, sort: 'relevance', limit: 40, page, sourceInstanceIds: sources.length ? sources : undefined }),
+    body: JSON.stringify({ query, author, sort: 'relevance', limit: 40, page, sourceInstanceIds: sources.length ? sources : undefined }),
     signal,
   });
 }

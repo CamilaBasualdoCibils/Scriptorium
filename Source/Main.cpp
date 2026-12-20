@@ -8,6 +8,7 @@
 #include "Server/SourceSettingsController.h"
 #include "Server/SearchController.h"
 #include "Providers/RoyalRoad/RoyalRoadSearch.h"
+#include "Providers/Reddit/RedditDiscovery.h"
 #include "Server/InferenceSettingsController.h"
 
 #include <cstdlib>
@@ -110,7 +111,8 @@ int Run(int argc, char** argv)
     TemporaryDirectory temporaryDirectory(config.cachePath);
     DatabaseService database(config.database.path);
     const SourceSettingsController sourceSettings(database.Client());
-    const SearchController search(database.Client(), {{"royalroad", MakeRoyalRoadSearch(MakeRoyalRoadHttpTransport())}});
+    const SearchController search(database.Client(), {{"royalroad", MakeRoyalRoadSearch(MakeRoyalRoadHttpTransport())},
+        {"reddit", MakeRedditDiscovery(database.Client())}});
     const InferenceSettingsController inferenceSettings(database.Client());
     spdlog::info("Filesystem content store: {}; cache: {}", config.contentStore.path.string(), config.cachePath.string());
     auto& app = drogon::app();

@@ -1,17 +1,20 @@
 #include "Search.h"
 #include "Providers/SourceProviderRegistry.h"
+#include "Providers/Reddit/RedditSearch.h"
 
 #include <algorithm>
 #include <atomic>
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace Scriptorium {
 
 SearchAvailability GetSearchAvailability(const SourceInstance& source)
 {
     if (!source.settings.enabled || !source.settings.searchable) return SearchAvailability::Disabled;
+    if (source.settings.providerType == "reddit" && !RedditAccessConfigured()) return SearchAvailability::Blocked;
     const auto* provider = FindSourceProvider(source.settings.providerType);
     if (provider && provider->searchImplemented) return SearchAvailability::Available;
     return SearchAvailability::NotImplemented;
@@ -24,28 +27,97 @@ std::string_view SearchAvailabilityCode(SearchAvailability availability)
         case SearchAvailability::Available: return "available";
         case SearchAvailability::Disabled: return "disabled";
         case SearchAvailability::NotImplemented: return "not_implemented";
+        case SearchAvailability::Blocked: return "blocked";
     }
     throw std::logic_error("Unknown search availability");
 }
 
+namespace {
+
+std::string NormalizeIdentity(std::string_view value)
+{
+    std::string normalized;
+    bool space = false;
+    for (unsigned char c : value)
+    {
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
+        if (c == ' ' || c == '\t' || c == '\n' || c == '-')
+        {
+            space = !normalized.empty();
+            continue;
+        }
+        if (std::string_view("!?.:,;\"'").find(c) != std::string_view::npos) continue;
+        if (space) normalized.push_back(' ');
+        space = false;
+        normalized.push_back(static_cast<char>(c));
+    }
+    return normalized;
+}
+
+std::optional<std::string> IdentityKey(const PublicationCandidate& hit)
+{
+    if (!hit.author || hit.incompatibleIdentity) return std::nullopt;
+    const auto author = NormalizeIdentity(*hit.author);
+    const auto title = NormalizeIdentity(hit.title);
+    if (author.empty() || title.empty()) return std::nullopt;
+    return title + '\0' + author;
+}
+
+} // namespace
+
 std::vector<SearchResultGroup> GroupSearchHits(std::vector<PublicationCandidate> hits, std::size_t limit)
 {
     std::vector<SearchResultGroup> results;
-    std::unordered_map<std::string, std::size_t> indices;
+    std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> identities;
+    std::unordered_multimap<std::string, std::size_t> metadataGroups;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::string>> candidates;
+    std::unordered_set<std::string> ambiguous;
+    for (const auto& hit : hits)
+        if (const auto key = IdentityKey(hit))
+        {
+            const auto [first, inserted] = candidates[*key].try_emplace(hit.providerType, hit.externalWorkId);
+            if (!inserted && first->second != hit.externalWorkId) ambiguous.insert(*key);
+        }
     for (auto& hit : hits)
     {
         auto id = hit.providerType + ":" + hit.externalWorkId;
-        if (const auto found = indices.find(id); found != indices.end())
+        if (const auto found = identities.find(id); found != identities.end())
         {
-            auto& sources = results[found->second].publications.front().sources;
+            const auto [groupIndex, publicationIndex] = found->second;
+            auto& sources = results[groupIndex].publications[publicationIndex].sources;
             for (auto& source : hit.sources)
                 if (std::ranges::none_of(sources, [&](const auto& existing) { return existing.id == source.id; }))
                     sources.push_back(std::move(source));
+            continue;
+        }
+
+        const auto key = IdentityKey(hit);
+        std::optional<std::size_t> match;
+        if (key && !ambiguous.contains(*key))
+        {
+            // Ambiguous matches (including competing publications on a single
+            // provider) stay independent.
+            const auto [begin, end] = metadataGroups.equal_range(*key);
+            if (begin != end && std::next(begin) == end)
+            {
+                const auto index = begin->second;
+                if (std::ranges::none_of(results[index].publications, [&](const auto& existing) {
+                    return existing.providerType == hit.providerType;
+                })) match = index;
+            }
+        }
+        if (match)
+        {
+            auto& group = results[*match];
+            identities.emplace(std::move(id), std::pair{*match, group.publications.size()});
+            group.publications.push_back(std::move(hit));
+            group.provisional = true;
         }
         else if (results.size() < limit)
         {
-            indices.emplace(id, results.size());
-            results.push_back({std::move(id), {std::move(hit)}});
+            if (key) metadataGroups.emplace(*key, results.size());
+            identities.emplace(id, std::pair{results.size(), std::size_t{0}});
+            results.push_back({std::move(id), {std::move(hit)}, false});
         }
     }
     return results;
@@ -59,16 +131,31 @@ SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<cons
         const auto source = std::ranges::find(configured, id, &SourceInstance::id);
         if (source == configured.end()) throw std::invalid_argument("Unknown source instance: " + std::to_string(id));
         const auto availability = GetSearchAvailability(*source);
-        if (availability != SearchAvailability::Available)
+        if (availability != SearchAvailability::Available && availability != SearchAvailability::Blocked)
             throw std::invalid_argument("Search unavailable for " + source->settings.name + " (" +
                                         std::string(SearchAvailabilityCode(availability)) + ").");
     }
 
     for (const auto& source : configured)
     {
-        if (GetSearchAvailability(source) != SearchAvailability::Available) continue;
+        const auto availability = GetSearchAvailability(source);
+        if (availability != SearchAvailability::Available && availability != SearchAvailability::Blocked) continue;
         if (!request.sources.empty() && std::ranges::find(request.sources, source.id) == request.sources.end()) continue;
-        response.sourceStatuses.push_back({source.id, source.settings.name, "available", {}, source.settings.providerType});
+        SearchSourceStatus status{source.id, source.settings.name, std::string(SearchAvailabilityCode(availability)),
+            {}, source.settings.providerType, source.settings.subreddit, source.settings.flair};
+        if (availability == SearchAvailability::Blocked)
+            status.message = "Approved Reddit OAuth access is not configured.";
+        else if (source.settings.providerType == "reddit" && request.page != 1)
+        {
+            status.status = "ineligible";
+            status.message = "Reddit discovery is available on the first page only.";
+        }
+        else if (source.settings.providerType == "royalroad" && !request.author.empty())
+        {
+            status.status = "ineligible";
+            status.message = "Royal Road search supports title criteria only.";
+        }
+        response.sourceStatuses.push_back(std::move(status));
     }
     return response;
 }
@@ -77,6 +164,8 @@ namespace {
 
 struct SearchBatch {
     std::string providerType;
+    std::string subreddit;
+    std::string flair;
     std::vector<std::size_t> statuses;
     std::vector<SearchSource> sources;
     std::optional<ProviderSearchPage> page;
@@ -95,8 +184,9 @@ struct PendingSearch {
         for (const auto statusIndex : batch.statuses)
         {
             auto& status = response.sourceStatuses[statusIndex];
-            status.status = !result ? "failed" : result->hits.empty() ? "empty" : "success";
-            if (!result) status.message = error;
+            status.status = !result ? "failed" : result->blocked ? "blocked" :
+                !result->warning.empty() ? "partial" : result->hits.empty() ? "empty" : "success";
+            status.message = result ? result->warning : error;
         }
         batch.page = std::move(result);
         if (remaining.fetch_sub(1) != 1) return;
@@ -135,7 +225,10 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
         auto& status = statuses[index];
         if (status.status != "available") continue;
         auto& batches = pending->batches;
-        auto batch = std::ranges::find(batches, status.providerType, &SearchBatch::providerType);
+        auto batch = std::ranges::find_if(batches, [&](const auto& entry) {
+            return entry.providerType == status.providerType && entry.subreddit == status.subreddit &&
+                   entry.flair == status.flair;
+        });
         if (batch == batches.end())
         {
             if (!providers.contains(status.providerType) || batches.size() == maxParallelProviders)
@@ -144,7 +237,7 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
                 status.message = "This provider could not be scheduled for search.";
                 continue;
             }
-            batches.push_back({status.providerType, {}, {}, std::nullopt});
+            batches.push_back({status.providerType, status.subreddit, status.flair, {}, {}, std::nullopt});
             batch = std::prev(batches.end());
         }
         batch->statuses.push_back(index);
@@ -156,7 +249,11 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
     pending->remaining = batchCount;
     for (std::size_t index = 0; index < batchCount; ++index)
     {
-        providers.at(pending->batches[index].providerType)(request,
+        const auto& batch = pending->batches[index];
+        auto scoped = request;
+        scoped.subreddit = batch.subreddit;
+        scoped.flair = batch.flair;
+        providers.at(batch.providerType)(scoped,
             [pending, index, limit = request.limit, page = request.page](
                 std::optional<ProviderSearchPage> result, std::string error) {
                 pending->Receive(index, std::move(result), error, limit, page);

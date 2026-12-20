@@ -10,7 +10,7 @@ const providerOptions = Object.entries(inferenceProviderTypes).map(([value, labe
 
 function defaultProvider(): InferenceProvider {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  return { id, type: 'ollama', name: '', endpoint: '', timeoutSeconds: 120, maxConcurrentRequests: 1, enabled: false };
+  return { id, type: 'ollama', name: '', endpoint: '', timeoutSeconds: 120, maxConcurrentRequests: 1, enabled: false, tasks: [], searchModel: '' };
 }
 
 export default function InferencePage() {
@@ -74,7 +74,7 @@ export default function InferencePage() {
           setExpanded(provider.id);
         }}>Add Provider</Button>
       </SettingsSaveBar>
-      <Text c="dimmed" size="sm">Configure external inference servers. Connections and model discovery are unavailable.</Text>
+      <Text c="dimmed" size="sm">Manage inference providers and choose which tasks they may perform.</Text>
       {notice && <Alert color="green" role="status">Inference settings saved.</Alert>}
       {saveError && <Alert color="red" role="alert">{saveError}</Alert>}
       {loadingError && (
@@ -106,6 +106,7 @@ export default function InferencePage() {
                     <Badge variant="light" color={provider.enabled ? 'blue' : 'gray'}>
                       {provider.enabled ? 'Enabled preference' : 'Disabled'}
                     </Badge>
+                    {provider.tasks.includes('searching') && <Badge variant="outline">Searching</Badge>}
                     <Button size="xs" variant="default" disabled={saving}
                       onClick={() => setExpanded(expanded === provider.id ? undefined : provider.id)}>
                       {expanded === provider.id ? 'Collapse' : 'Edit'}
@@ -127,7 +128,7 @@ export default function InferencePage() {
                       <TextInput label="Name" required maxLength={200} value={provider.name}
                         onChange={(event) => update(provider.id, { name: event.currentTarget.value })} />
                       <TextInput label="Endpoint" type="url" required maxLength={512}
-                        placeholder={provider.type === 'ollama' ? 'http://localhost:11434' : 'http://localhost:8080/v1'}
+                        placeholder={provider.type === 'ollama' ? 'http://127.0.0.1:11434' : 'http://localhost:8080/v1'}
                         value={provider.endpoint} onChange={(event) => update(provider.id, { endpoint: event.currentTarget.value })} />
                       <SimpleGrid cols={{ base: 1, sm: 2 }}>
                         <TextInput label="Request timeout (seconds)" type="number" min={1} max={3600} required
@@ -137,6 +138,14 @@ export default function InferencePage() {
                           value={provider.maxConcurrentRequests || ''}
                           onChange={(event) => update(provider.id, { maxConcurrentRequests: Number(event.currentTarget.value) })} />
                       </SimpleGrid>
+                      <Title order={3} size="h5">Tasks</Title>
+                      <Switch label="Searching" checked={provider.tasks.includes('searching')}
+                        onChange={(event) => update(provider.id, { tasks: event.currentTarget.checked ? ['searching'] : [] })} />
+                      {provider.tasks.includes('searching') && (
+                        <TextInput label="Search model" placeholder="qwen3:4b-instruct" maxLength={150}
+                          description="Reddit discovery uses one enabled local Ollama provider with a tool-capable model."
+                          value={provider.searchModel} onChange={(event) => update(provider.id, { searchModel: event.currentTarget.value })} />
+                      )}
                       <Switch label="Enabled" checked={provider.enabled}
                         onChange={(event) => update(provider.id, { enabled: event.currentTarget.checked })} />
                     </Stack>

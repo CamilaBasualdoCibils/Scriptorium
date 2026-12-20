@@ -14,6 +14,8 @@ export interface InferenceProvider {
   timeoutSeconds: number;
   maxConcurrentRequests: number;
   enabled: boolean;
+  tasks: "searching"[];
+  searchModel: string;
 }
 
 export interface InferenceSettings {

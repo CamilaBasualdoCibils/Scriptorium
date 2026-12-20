@@ -36,7 +36,7 @@ Avoid mandatory external services. Future installations may use a local database
 
 - Backend: C++20, Drogon, CMake, vcpkg manifest mode, spdlog logging.
 - Configuration and persistence: TOML (tomlplusplus), Drogon SQLite, filesystem binary content, OpenSSL SHA-256.
-- Inference: optional external inference server accessed by the C++ backend over HTTP. OpenAI-compatible APIs and Ollama are the first planned integrations; llama-server is an example of a compatible external deployment. No mandatory llama.cpp, model weights or Python dependency in the application.
+- Inference: optional external inference server accessed by the C++ backend over HTTP. Ollama provides the first local discovery mode. OpenAI-compatible execution is planned; llama-server is an example of a compatible external deployment. No mandatory llama.cpp, model weights or Python dependency in the application.
 - Frontend: React, TypeScript, Vite and Mantine.
 - Development: VS Code, CMake Tools, GDB and Vite development server.
 - Distribution: Linux Docker image with the compiled backend and production frontend served from the same origin.
@@ -46,7 +46,7 @@ Avoid mandatory external services. Future installations may use a local database
 Scriptorium is an inference client, not an inference engine by default. Users may connect to a server running on the same host, in another Docker container, or remotely. This allows multiple applications and hosted workspaces to reuse the same models and CPU/GPU resources rather than loading duplicate models in each application container.
 
 - External providers are configured by endpoint, model and optional credentials. Inference remains disabled until explicitly configured; all deterministic features work without it.
-- A later milestone will introduce an inference provider interface and task queue, starting with OpenAI-compatible HTTP endpoints (e.g. llama-server) and optionally a dedicated Ollama provider.
+- Search analysis uses application-managed tools and one local Ollama model. General inference profiles and task assignments remain future work.
 - Validate schema-constrained results, preserve original story content, apply request timeouts and resource limits, and isolate workspace credentials. External services must not be assumed to be trustworthy or available.
 - Deploy inference independently: no inference container, GPU, model download or inference service is required to start Scriptorium. Optional Compose examples may show separate service deployment later.
 - Embedded llama.cpp could be offered as a future opt-in build feature if useful, but it is not required and is not part of the first milestone.
@@ -68,9 +68,9 @@ holds a display name, enabled and search inclusion preferences, and platform
 settings. Multiple instances may share one provider.
 
 Archive of Our Own and Royal Road can be enabled in settings and are planned
-to use native parsing. Reddit can be saved as a disabled draft until an LLM
-parser profile is available. A Reddit draft needs one subreddit for future
-search inclusion. URL-only drafts may leave it blank. Subreddit settings accept
+to use native parsing. Reddit can be enabled for discovery independently of
+acquisition. Search inclusion requires one subreddit. URL-only instances may
+leave it blank. Subreddit settings accept
 a bare name or an `r/` or `/r/` prefix and store the name alone. The optional
 story flair filter belongs to the instance.
 
@@ -79,7 +79,7 @@ validates HTTP(S) syntax locally. The Search tab checks which saved instances
 can run searches. Enable Search in source settings expresses a preference and
 actual search also requires an operational adapter.
 
-The discovery contract is `POST /api/v1/search` with a title `query`, optional
+The discovery contract is `POST /api/v1/search` with a title `query` and/or Reddit `author`, optional
 `sourceInstanceIds`, relevance order, an optional `limit` of 1–40 and a `page` of 1–25. Responses
 carry transient result groups, per-source statuses and `nextPage` when available. Candidate selection
 stays in the dialog until an import workflow exists.
@@ -107,8 +107,84 @@ preferences. Settings are installation-wide until workspace ownership is added.
 server configurations in SQLite. Each provider has a name, endpoint, timeout,
 concurrency limit and enabled preference. The settings API uses
 `GET` and `PUT /api/v1/settings/inference` and requires the current revision on
-save. Connection checks, credentials, model discovery, inference execution and
-parser profiles are reserved for later milestones.
+save. **Tasks → Searching** grants explicit search permission per provider.
+Existing providers migrate with no task permissions. Reddit discovery requires
+exactly one enabled, tool-capable Ollama provider on loopback with a configured
+**Search model** tag. A missing, unsupported, or ambiguous provider blocks Reddit
+discovery. Royal Road remains independent of inference.
+
+### Reddit discovery and optional Ollama debug launch
+
+Install Ollama separately and install the model once:
+
+```sh
+ollama pull qwen3:4b-instruct
+```
+
+Choose **Full Stack + Ollama Qwen3 4B Instruct** in VS Code. It uses the existing
+build-before-launch preparation and starts the usual GDB and Vite sessions.
+The optional helper checks `http://127.0.0.1:11434/api/tags`, reuses a healthy
+existing server or starts `ollama serve`, and stops only its own child. Missing
+Ollama or weights leave the application available. The helper never pulls weights.
+For a readiness-only check use `bash Development/ollama-dev.sh --check`.
+
+In **Settings → Inference**, save an enabled Ollama provider at
+`http://127.0.0.1:11434`, with **Searching** enabled and **Search model** set to
+`qwen3:4b-instruct`. Recommended settings are a 120-second timeout and one
+concurrent request. Discovery uses context 8192, temperature 0.1, up to 10
+model requests and 20 application tool executions per analysis.
+
+Only after obtaining Reddit approval covering this application's API search
+and local inference use, supply these variables in the backend environment:
+
+- `SCRIPTORIUM_REDDIT_APPROVED=1`
+- `SCRIPTORIUM_REDDIT_ACCESS_TOKEN` with a valid approved OAuth bearer token
+- `SCRIPTORIUM_REDDIT_USER_AGENT` with the approved, identifying user agent
+
+The backend uses the OAuth API and does not refresh tokens. It requests up to
+25 scoped post metadata records on the first search page. Tools can only read
+and filter metadata already retrieved in that scope. The Ollama readiness
+check precedes Reddit retrieval. Reddit prose and comments are not sent to the
+model. Keep the bearer token out of source files and frontend settings.
+See [Reddit Data API Terms](https://redditinc.com/policies/data-api-terms).
+
+To run the opt-in smoke test, save an enabled **Reddit** source with **Enable
+Search** and subreddit `HFY`, then search for **Nature Of Predators**. Look for
+**The Nature of Predators** by **SpacePaladin15**. Include Royal Road in the
+smoke test only with authorized access.
+
+Cross-provider groups with matching normalized titles and authors are marked
+**Provisional match**. The offline CTest case
+`GroupingCollisionExpectedFailure` asserts that **The Last Horizon!** and
+**The Last Horizon** by the same author remain separate. The synthetic works
+are independent and normalization currently groups them. The case is registered
+with `WILL_FAIL` until identity verification can distinguish them. The main
+fixture tests exercise both provider completion orders, partial results, task
+settings persistence, and analysis guardrails.
+
+```sh
+ctest --test-dir build/debug -R 'RedditDiscovery|GroupingCollisionExpectedFailure' --output-on-failure
+```
+
+To exercise the actual C++ Ollama adapter using synthetic metadata only, run
+the explicit smoke test after starting the model server. It is excluded from
+the normal offline CTest suite:
+
+```sh
+./build/debug/Tests/scriptorium_test_RedditDiscovery ollama-smoke
+```
+
+TASK-005 validation used Debug and Release preset configurations in existing
+build directories (`build/task004-debug` and `build/task003-release`) with the
+pinned vcpkg dependencies. Both builds and all six CTest entries passed,
+including the expected grouping failure. The frontend publication tests,
+GDB/Vite health checks, settings browser persistence, and blocked Reddit API
+checks also passed. The opt-in native Ollama tool round trip passed on
+`qwen3:4b-instruct` using local synthetic data. Live Reddit work discovery was
+not attempted because approved API credentials were unavailable. The VS Code
+compound launch itself was not exercised, and Docker socket permissions
+prevented a container build.
+
 
 See AGENTS.md for engineering conventions.
 

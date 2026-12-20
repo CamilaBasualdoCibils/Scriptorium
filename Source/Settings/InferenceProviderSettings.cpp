@@ -50,9 +50,15 @@ void ValidateInferenceProviderSettings(const Json::Value& settings)
     std::unordered_set<std::string> ids;
     for (const auto& provider : settings["providers"])
     {
-        if (!provider.isObject() || provider.size() != 7 || !IsText(provider["id"], 64) ||
+        if (!provider.isObject() || provider.size() != 9 || !IsText(provider["id"], 64) ||
             !provider["type"].isString() || !provider["enabled"].isBool())
             throw std::invalid_argument("Invalid provider fields.");
+        const auto& tasks = provider["tasks"];
+        if (!tasks.isArray() || tasks.size() > 1 || (!tasks.empty() && tasks[0] != "searching"))
+            throw std::invalid_argument("Searching is the only available task permission.");
+        const auto& model = provider["searchModel"];
+        if (!model.isString() || (!model.asString().empty() && !IsText(model, 150)))
+            throw std::invalid_argument("Invalid search model.");
         if (!ids.insert(provider["id"].asString()).second)
             throw std::invalid_argument("Duplicate provider ID.");
         const auto type = provider["type"].asString();

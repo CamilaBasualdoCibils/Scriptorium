@@ -5,13 +5,14 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string_view>
 #include <vector>
 #include <unordered_map>
 
 namespace Scriptorium {
 
-enum class SearchAvailability { Available, Disabled, NotImplemented };
+enum class SearchAvailability { Available, Disabled, NotImplemented, Blocked };
 
 SearchAvailability GetSearchAvailability(const SourceInstance& source);
 std::string_view SearchAvailabilityCode(SearchAvailability availability);
@@ -21,6 +22,10 @@ struct SearchRequest {
     std::vector<SourceInstanceId> sources;
     std::size_t limit{40};
     unsigned page{1};
+    std::string author;
+    std::string subreddit;
+    std::string flair;
+    std::stop_token cancellation;
 };
 
 struct SearchSource {
@@ -43,6 +48,7 @@ struct PublicationMetrics {
     std::optional<double> rating;
     std::optional<double> ratingScale;
     std::optional<std::string> updatedAt;
+    std::optional<std::int64_t> publishedAtUtc;
 };
 
 struct PublicationCandidate {
@@ -55,11 +61,13 @@ struct PublicationCandidate {
     std::optional<std::string> coverUrl;
     PublicationMetrics metrics;
     std::vector<SearchSource> sources;
+    bool incompatibleIdentity{};
 };
 
 struct SearchResultGroup {
     std::string id;
     std::vector<PublicationCandidate> publications;
+    bool provisional{};
 };
 
 struct SearchSourceStatus {
@@ -68,6 +76,8 @@ struct SearchSourceStatus {
     std::string status;
     std::string message;
     std::string providerType;
+    std::string subreddit;
+    std::string flair;
 };
 
 struct SearchResponse {
@@ -79,6 +89,8 @@ struct SearchResponse {
 struct ProviderSearchPage {
     std::vector<PublicationCandidate> hits;
     bool hasNextPage{};
+    std::string warning;
+    bool blocked{};
 };
 
 using ProviderSearchCompletion = std::function<void(std::optional<ProviderSearchPage>, std::string)>;
@@ -89,7 +101,7 @@ using SearchCompletion = std::function<void(SearchResponse)>;
 void RunSearch(const SearchRequest& request, SearchResponse response,
                const ProviderSearchOperations& providers, SearchCompletion complete);
 
-// Preserve adapter relevance order and collapse only exact publication identities.
+// Preserve relevance order, deduplicate exact publications, and mark heuristic groups.
 std::vector<SearchResultGroup> GroupSearchHits(std::vector<PublicationCandidate> hits, std::size_t limit);
 SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<const SourceInstance> configured);
 

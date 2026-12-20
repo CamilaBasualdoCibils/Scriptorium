@@ -1,7 +1,9 @@
 #include "SearchController.h"
 
 #include <charconv>
+#include <algorithm>
 #include <stdexcept>
+#include <trantor/net/EventLoop.h>
 
 namespace Scriptorium {
 namespace {
@@ -26,13 +28,23 @@ void Error(const AdviceCallback& respond, HttpStatusCode status, const char* mes
 
 SearchRequest Parse(const Json::Value& json)
 {
-    if (!json.isObject() || !json["query"].isString()) throw std::invalid_argument("Enter a title query.");
+    if (!json.isObject()) throw std::invalid_argument("Expected a search request object.");
+    const auto criterion = [&](const char* key, std::size_t limit) -> std::string {
+        if (!json.isMember(key)) return {};
+        if (!json[key].isString()) throw std::invalid_argument("Search criteria must be text.");
+        const auto text = json[key].asString();
+        const auto first = text.find_first_not_of(" \t\r\n");
+        if (text.size() > limit) throw std::invalid_argument("Search criterion is too long.");
+        if (first == std::string::npos) return {};
+        auto trimmed = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+        if (std::ranges::any_of(trimmed, [](unsigned char c) { return c < 32 || c == 127; }))
+            throw std::invalid_argument("Search criteria contain control characters.");
+        return trimmed;
+    };
     SearchRequest request;
-    const auto query = json["query"].asString();
-    const auto start = query.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos || query.size() > 300)
-        throw std::invalid_argument("Enter a title query of at most 300 UTF-8 bytes.");
-    request.query = query.substr(start, query.find_last_not_of(" \t\r\n") - start + 1);
+    request.query = criterion("query", 300);
+    request.author = criterion("author", 32);
+    if (request.query.empty() && request.author.empty()) throw std::invalid_argument("Enter a title or author.");
     if (json.isMember("sort") && json["sort"] != Json::Value("relevance"))
         throw std::invalid_argument("Search supports relevance order.");
     if (json.isMember("limit"))
@@ -67,6 +79,34 @@ SearchRequest Parse(const Json::Value& json)
     return request;
 }
 
+class SearchDisconnectWatch {
+public:
+    static std::shared_ptr<SearchDisconnectWatch> Start(const std::weak_ptr<trantor::TcpConnection>& connection)
+    {
+        auto watch = std::make_shared<SearchDisconnectWatch>();
+        if (const auto active = connection.lock()) Poll(active->getLoop(), connection, watch);
+        return watch;
+    }
+
+    std::stop_token Token() const { return cancellation_.get_token(); }
+
+private:
+    static void Poll(trantor::EventLoop* loop, std::weak_ptr<trantor::TcpConnection> connection,
+                     std::weak_ptr<SearchDisconnectWatch> monitor)
+    {
+        loop->runAfter(0.25, [loop, connection = std::move(connection), monitor = std::move(monitor)] {
+            if (const auto watch = monitor.lock())
+            {
+                const auto current = connection.lock();
+                if (!current || !current->connected()) watch->cancellation_.request_stop();
+                else Poll(loop, connection, monitor);
+            }
+        });
+    }
+
+    std::stop_source cancellation_;
+};
+
 Json::Value Serialize(const SearchResponse& response)
 {
     Json::Value body;
@@ -75,6 +115,7 @@ Json::Value Serialize(const SearchResponse& response)
     {
         Json::Value result;
         result["transientResultId"] = group.id;
+        result["provisional"] = group.provisional;
         result["publications"] = Json::Value(Json::arrayValue);
         for (const auto& hit : group.publications)
         {
@@ -110,6 +151,7 @@ Json::Value Serialize(const SearchResponse& response)
             if (metrics.rating) stats["rating"] = *metrics.rating;
             if (metrics.ratingScale) stats["ratingScale"] = *metrics.ratingScale;
             if (metrics.updatedAt) stats["updatedAt"] = *metrics.updatedAt;
+            if (metrics.publishedAtUtc) stats["publishedAtUtc"] = Json::Int64(*metrics.publishedAtUtc);
             result["publications"].append(std::move(item));
         }
         body["results"].append(std::move(result));
@@ -145,13 +187,16 @@ void SearchController::Handle(const HttpRequestPtr& request, const AdviceCallbac
     {
         const auto json = request->getJsonObject();
         if (!json) throw std::invalid_argument("Expected a JSON search request.");
-        sources_.List([search = Parse(*json), respond, providers = providers_](std::optional<SourceSettingsRepository::Rows> rows) {
+        auto search = Parse(*json);
+        const auto watch = SearchDisconnectWatch::Start(request->getConnectionPtr());
+        search.cancellation = watch->Token();
+        sources_.List([search = std::move(search), watch, respond, providers = providers_](std::optional<SourceSettingsRepository::Rows> rows) {
             if (!rows) return Error(respond, k500InternalServerError, "Could not read source settings.");
             try
             {
                 RunSearch(search, ResolveSearchSources(search, *rows), providers,
-                          [respond](SearchResponse response) {
-                              Send(respond, Serialize(response), k200OK);
+                          [watch, respond](SearchResponse response) {
+                              if (!watch->Token().stop_requested()) Send(respond, Serialize(response), k200OK);
                           });
             }
             catch (const std::invalid_argument& error)

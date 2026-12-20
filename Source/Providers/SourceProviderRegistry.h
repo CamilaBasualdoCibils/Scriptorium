@@ -23,7 +23,7 @@ inline constexpr std::array SourceProviders{
     SourceProviderDescriptor{"royalroad", "Royal Road", true,
                              SourceSearchScope::Platform, false, false, true},
     SourceProviderDescriptor{"reddit", "Reddit", true,
-                             SourceSearchScope::Subreddit, true, false, false},
+                             SourceSearchScope::Subreddit, true, false, true},
 };
 
 inline const SourceProviderDescriptor *

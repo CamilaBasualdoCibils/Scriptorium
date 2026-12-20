@@ -10,7 +10,7 @@ export default function SourceFormFields({ provider, settings, onChange }: {
     <>
       <TextInput label="Source name" required value={settings.name} maxLength={200}
         onChange={(event) => onChange({ name: event.currentTarget.value })} />
-      <Switch label="Enabled" checked={settings.enabled} disabled={provider.requiresLlmParser}
+      <Switch label="Enabled" checked={settings.enabled}
         onChange={(event) => onChange({ enabled: event.currentTarget.checked })} />
       <Switch label="Enable Search" checked={settings.searchable} disabled={!provider.supportsSearch}
         onChange={(event) => onChange({ searchable: event.currentTarget.checked })} />

@@ -62,8 +62,6 @@ void ValidateSourceSettings(SourceSettings& settings)
         ValidateRedditSettings(settings);
     else if (!settings.subreddit.empty() || !settings.flair.empty())
         throw std::invalid_argument("This provider does not accept subreddit or flair settings.");
-    if (settings.enabled && provider->requiresLlmParser)
-        throw std::invalid_argument("An LLM parser profile is required to enable this source.");
 }
 
 } // namespace Scriptorium

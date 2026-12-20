@@ -18,6 +18,11 @@ target_link_libraries(scriptorium_storage
 
 add_library(scriptorium_discovery STATIC
     Discovery/Search.cpp
+    Inference/Analysis.cpp
+    Inference/OllamaSearch.cpp
+    Providers/Reddit/RedditTransport.cpp
+    Providers/Reddit/RedditSearch.cpp
+    Providers/Reddit/RedditDiscovery.cpp
     Providers/RoyalRoad/RoyalRoadSearchParser.cpp
     Providers/RoyalRoad/RoyalRoadSourceProvider.cpp
 )

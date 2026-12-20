@@ -34,6 +34,7 @@ export function SearchResults({ results, onSelect }: {
                 <Cover key={lead.coverUrl} url={lead.coverUrl} />
                 <Stack gap={4} style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                   <Text fw={700}>{lead.title}</Text>
+                  {result.provisional && <Text size="xs" c="dimmed">Provisional match</Text>}
                   {lead.author && <Text size="sm" c="dimmed">{lead.author}</Text>}
                   {lead.description && <Text size="sm" lineClamp={2}>{lead.description}</Text>}
                   <Text size="sm" c="dimmed">{sourceLabels(result.publications)}</Text>
@@ -48,7 +49,7 @@ export function SearchResults({ results, onSelect }: {
 }
 
 function PublicationDetails({ candidate }: { candidate: PublicationCandidate }) {
-  const { reportedPages, reportedChapters, wordCount, followerCount, favoriteCount, viewCount, rating, ratingScale, updatedAt } = candidate.metrics;
+  const { reportedPages, reportedChapters, wordCount, followerCount, favoriteCount, viewCount, rating, ratingScale, updatedAt, publishedAtUtc } = candidate.metrics;
   const metrics = [
     reportedPages && `${reportedPages.count} ${reportedPages.unit}`,
     reportedChapters === undefined ? undefined : `${reportedChapters} reported chapters`,
@@ -58,6 +59,7 @@ function PublicationDetails({ candidate }: { candidate: PublicationCandidate }) 
     viewCount === undefined ? undefined : `${viewCount} views`,
     rating === undefined ? undefined : `Rating ${rating}${ratingScale === undefined ? '' : ` / ${ratingScale}`}`,
     updatedAt && `Updated ${updatedAt}`,
+    publishedAtUtc === undefined ? undefined : `Published ${new Date(publishedAtUtc * 1000).toISOString().slice(0, 10)}`,
   ].filter(Boolean);
   const url = safeHttpsUrl(candidate.canonicalUrl);
   return (
@@ -78,6 +80,7 @@ export function PublicationSelection({ result, selected, onChange, onBack }: {
     <Stack>
       <Group><Button variant="subtle" onClick={onBack}>Back to results</Button></Group>
       <Title order={2} size="h3">{result.publications[0]?.title}</Title>
+      {result.provisional && <Text size="sm" c="dimmed">Provisional match based on title and author.</Text>}
       {result.publications.map((candidate) => {
         const id = publicationId(candidate);
         return (

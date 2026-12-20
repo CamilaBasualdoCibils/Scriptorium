@@ -14,7 +14,7 @@ export default function RedditSettings({ settings, onChange }: {
         onChange={(event) => onChange({ configuration: { ...configuration, subreddit: event.currentTarget.value } })} />
       <TextInput label="Story flair filter" placeholder="Optional" maxLength={200} value={configuration.flair ?? ''}
         onChange={(event) => onChange({ configuration: { ...configuration, flair: event.currentTarget.value } })} />
-      <Text size="sm" c="dimmed">Automatic acquisition requires an LLM parser profile. Save this source as a disabled draft until profiles are available.</Text>
+      <Text size="sm" c="dimmed">Search requires approved Reddit access and a Searching-enabled inference provider. Acquisition requires a separate parser profile.</Text>
     </>
   );
 }

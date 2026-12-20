@@ -26,7 +26,7 @@ export interface SourceInstance extends SourceSettings {
   id: string;
   parserProfileId: string | null;
   acquisitionReady: boolean;
-  searchAvailability: "available" | "disabled" | "not_implemented";
+  searchAvailability: "available" | "blocked" | "disabled" | "not_implemented";
   eligibleForFutureSearch: boolean;
 }
 
