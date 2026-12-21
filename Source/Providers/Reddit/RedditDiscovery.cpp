@@ -56,11 +56,14 @@ private:
 ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
 {
     auto worker = std::make_shared<RedditWorker>();
-    return [settings = InferenceSettingsRepository(client), worker](const SearchRequest& request, ProviderSearchCompletion complete) {
-        if (!RedditAccessConfigured(request.accessMethod))
+    auto inferenceWorker = std::make_shared<RedditWorker>();
+    return [settings = InferenceSettingsRepository(client), worker, inferenceWorker](const SearchRequest& request, ProviderSearchCompletion complete) {
+        if (request.accessMethod == "offline" || request.accessMethod == "public_web")
+            return complete(ProviderSearchPage{{}, false, "Reddit is offline; configure an approved access mode.", true}, {});
+        if (request.accessMethod != "devvit" && !RedditAccessConfigured(request.accessMethod))
             return complete(ProviderSearchPage{{}, false, "Reddit Official API credentials are not configured.", true}, {});
         settings.Get(
-            [worker, request, complete](const drogon::orm::Result& rows) {
+            [worker, inferenceWorker, request, complete](const drogon::orm::Result& rows) {
                 Json::Value providers;
                 Json::Reader reader;
                 std::string reason;
@@ -69,13 +72,12 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                 auto model = ResolveSearchModel(providers, reason);
                 if (!model) return complete(ProviderSearchPage{{}, false, std::move(reason), true}, {});
                 auto* executor = worker.get();
-                if (!worker->Submit([executor, request, complete, model = std::move(*model)](std::stop_token stop) {
+                if (!worker->Submit([executor, inferenceWorker, request, complete, model = std::move(*model)](std::stop_token stop) {
                     std::stop_source cancellation;
                     auto cancel = [&] { cancellation.request_stop(); };
                     const std::stop_callback shutdown(stop, cancel);
                     const std::stop_callback disconnected(request.cancellation, cancel);
                     const auto token = cancellation.get_token();
-                    ProviderSearchPage result;
                     try
                     {
                         AnalysisLimits limits;
@@ -84,8 +86,30 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                         if (!IsOllamaSearchModelReady(model, token))
                             return complete(ProviderSearchPage{{}, false,
                                 "The local Ollama model is unavailable or does not support tools.", true}, {});
-                        limits.timeout -= std::chrono::ceil<std::chrono::seconds>(AnalysisClock::now() - started);
-                        result = DiscoverReddit(request, executor->transport, MakeOllamaAnalysisModel(model, token), limits, token);
+                        auto scoped = request;
+                        std::chrono::milliseconds humanWait{};
+                        scoped.onHumanWait = [&](auto duration) { humanWait += duration; };
+                        auto posts = executor->transport(scoped, started + limits.timeout, token);
+                        limits.timeout -= std::chrono::ceil<std::chrono::seconds>(
+                            AnalysisClock::now() - started - humanWait);
+                        if (token.stop_requested()) return complete(std::nullopt, "Reddit search cancelled.");
+                        if (!inferenceWorker->Submit([request, complete, model, limits, posts = std::move(posts)](std::stop_token inferenceStop) {
+                            std::stop_source cancellation;
+                            const auto cancelInference = [&] { cancellation.request_stop(); };
+                            const std::stop_callback shutdownInference(inferenceStop, cancelInference);
+                            const std::stop_callback disconnectedInference(request.cancellation, cancelInference);
+                            const auto token = cancellation.get_token();
+                            try
+                            {
+                                auto transport = [&posts](const SearchRequest&, AnalysisDeadline, std::stop_token) { return posts; };
+                                complete(DiscoverReddit(request, transport, MakeOllamaAnalysisModel(model, token), limits, token), {});
+                            }
+                            catch (const std::exception&)
+                            {
+                                complete(std::nullopt, "Reddit analysis failed.");
+                            }
+                        })) complete(std::nullopt, "A Reddit analysis is already running. Try again shortly.");
+                        return;
                     }
                     catch (const RetrieverFailure& error)
                     {
@@ -100,7 +124,6 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                         spdlog::warn("Reddit discovery failed: {}", error.what());
                         return complete(std::nullopt, error.what());
                     }
-                    complete(std::move(result), {});
                 })) complete(std::nullopt, "A Reddit search is already running. Try again shortly.");
             },
             [complete](const drogon::orm::DrogonDbException&) {

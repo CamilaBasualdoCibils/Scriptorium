@@ -1,6 +1,7 @@
 #include "SourceSettingsService.h"
 #include "Providers/SourceProviderRegistry.h"
 #include "Retrieval/Retriever.h"
+#include "Providers/Reddit/RedditDevvitClient.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -53,13 +54,28 @@ void ValidateSourceSettings(SourceSettings& settings)
 {
     const auto* provider = FindSourceProvider(settings.providerType);
     if (!provider) throw std::invalid_argument("Unknown source provider.");
+    if (settings.providerType == "reddit" && settings.accessMethod == "public_web")
+        settings.accessMethod = "offline";
+    if (settings.providerType == "reddit" && settings.accessMethod == "devvit")
+    {
+        settings.retriever = "curl";
+        Trim(settings.devvit.endpoint);
+        if (settings.devvit.endpoint.ends_with('/')) settings.devvit.endpoint.pop_back();
+        if (!ValidDevvitEndpoint(settings.devvit.endpoint) ||
+            (!settings.devvit.token.empty() && !ValidDevvitToken(settings.devvit.token)))
+            throw std::invalid_argument("Enter an HTTPS Devvit external endpoint and a valid managed token.");
+    }
+    else if (settings.providerType != "reddit") settings.devvit = {};
+    else if ((!settings.devvit.endpoint.empty() && !ValidDevvitEndpoint(settings.devvit.endpoint)) ||
+             (!settings.devvit.token.empty() && !ValidDevvitToken(settings.devvit.token)))
+        throw std::invalid_argument("Invalid Devvit connection settings.");
     const auto requirements = provider->Requirements(settings.accessMethod);
     if (!requirements) throw std::invalid_argument("Invalid access method.");
     const auto* retriever = FindRetriever(settings.retriever);
     if (!retriever) throw std::invalid_argument("Unknown retriever.");
     if (!retriever->Supports(*requirements))
         throw std::invalid_argument("The selected retriever does not support this source access method.");
-    if (!retriever->available)
+    if (!retriever->available && settings.accessMethod != "offline")
         throw std::invalid_argument("The selected retriever is unavailable.");
     Trim(settings.name);
     if (settings.name.empty()) throw std::invalid_argument("Source name is required.");

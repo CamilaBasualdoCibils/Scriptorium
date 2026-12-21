@@ -43,6 +43,9 @@ Json::Value Metadata(const RedditPost& post)
         for (const auto& id : post.navigationIds) json["navigationIds"].append(id);
     }
     if (!post.flair.empty()) json["flair"] = post.flair;
+    if (!post.matchQuality.empty()) json["matchQuality"] = post.matchQuality;
+    if (post.relevance) json["relevance"] = *post.relevance;
+    for (const auto& strategy : post.strategies) json["strategies"].append(strategy);
     return json;
 }
 
@@ -73,18 +76,19 @@ ProviderSearchPage DiscoverReddit(const SearchRequest& request, const RedditTran
     const auto posts = transport(request, started + limits.timeout, stop);
     if (stop.stop_requested() || AnalysisClock::now() >= started + limits.timeout)
         return {{}, false, "Reddit analysis cancelled or timed out."};
-    for (const auto& post : posts)
+    for (const auto& post : posts.posts)
     {
         if (observed.size() == 25) break;
         if (Lower(post.subreddit) != subreddit || !PostId(post.id) || !PlainText(post.title, 300) ||
             !PlainText(post.author, 32) || post.author == "[deleted]" || post.timestamp < 0 ||
             post.timestamp > 4102444800 || (!author.empty() && Lower(post.author) != author) ||
-            (!flair.empty() && Lower(post.flair) != flair) || !ids.insert(post.id).second) continue;
+            (!flair.empty() && Lower(post.flair) != flair) || (request.publishedAfter && post.timestamp < *request.publishedAfter) ||
+            (request.publishedBefore && post.timestamp > *request.publishedBefore) || !ids.insert(post.id).second) continue;
         auto normalized = post;
         if (!PlainText(normalized.flair, 200)) normalized.flair.clear();
         observed.push_back(std::move(normalized));
     }
-    if (observed.empty()) return {};
+    if (observed.empty()) return {{}, false, posts.warning};
     for (auto& post : observed)
         std::erase_if(post.navigationIds, [&](const auto& id) { return !ids.contains(id); });
 
@@ -100,6 +104,9 @@ ProviderSearchPage DiscoverReddit(const SearchRequest& request, const RedditTran
         "works: [{title, author, representativeId, evidence:[observed IDs]}]}. Use uncertain when evidence is insufficient.";
     task.input["title"] = request.query;
     task.input["author"] = request.author;
+    task.input["matchMode"] = request.matchMode;
+    if (request.publishedAfter) task.input["publishedAfter"] = Json::Int64(*request.publishedAfter);
+    if (request.publishedBefore) task.input["publishedBefore"] = Json::Int64(*request.publishedBefore);
     task.input["subreddit"] = request.subreddit;
     task.input["posts"] = Json::Value(Json::arrayValue);
     for (const auto& post : observed) task.input["posts"].append(Metadata(post));
@@ -164,15 +171,19 @@ ProviderSearchPage DiscoverReddit(const SearchRequest& request, const RedditTran
     const auto analysis = RunAnalysis(task, model, remaining, stop);
     if (!analysis.conclusion) return {{}, false, analysis.reason};
     ProviderSearchPage result;
+    result.warning = posts.warning;
     if ((*analysis.conclusion)["status"] != "complete")
-        result.warning = "Reddit results are partial or uncertain.";
+    {
+        if (!result.warning.empty()) result.warning += " ";
+        result.warning += "Reddit results are partial or uncertain.";
+    }
     for (const auto& work : (*analysis.conclusion)["works"])
     {
         const auto* post = lookup(work["representativeId"].asString());
         PublicationCandidate hit;
         hit.providerType = "reddit";
         hit.externalWorkId = post->id;
-        hit.canonicalUrl = "https://www.reddit.com/r/" + subreddit + "/comments/" + post->id + "/";
+        hit.canonicalUrl = post->permalink.empty() ? "https://www.reddit.com/r/" + subreddit + "/comments/" + post->id + "/" : post->permalink;
         hit.title = work["title"].asString();
         hit.author = post->author;
         hit.metrics.publishedAtUtc = post->timestamp;

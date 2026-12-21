@@ -48,6 +48,38 @@ xmlNode* First(xmlXPathContext* context, const char* expression)
     return result && result->nodesetval && result->nodesetval->nodeNr ? result->nodesetval->nodeTab[0] : nullptr;
 }
 
+std::string SafeTitle(xmlXPathContext* context)
+{
+    auto title = Text(First(context, "//title"));
+    for (auto& c : title)
+        if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' ';
+    if (title.size() > 120) title.resize(120);
+    if (title.find("://") != std::string::npos || title.find('@') != std::string::npos ||
+        title.find('=') != std::string::npos) return "(redacted)";
+    return title.empty() ? "(missing)" : title;
+}
+
+std::optional<RetrieverError> ClassifyAccess(xmlXPathContext* context, std::size_t bytes)
+{
+    if (First(context, "//form[.//input[@name='solution'] and .//input[@name='js_challenge'] and .//input[@name='jsc_token']]"))
+        return RetrieverError{RetrievalCode::VerificationRequired,
+            "Reddit search response was verification page; challenge form detected; bytes=" + std::to_string(bytes) + "."};
+
+    const auto title = SafeTitle(context);
+    auto lower = title;
+    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return std::tolower(c); });
+    const auto cards = Select(context, "//shreddit-post | //article[@data-testid='post-container']");
+    const auto count = cards && cards->nodesetval ? cards->nodesetval->nodeNr : 0;
+    const bool verification = First(context, "//*[@id='challenge-form' or contains(@class,'g-recaptcha')]") ||
+        (!count && (lower.find("robot") != std::string::npos || lower.find("verify") != std::string::npos));
+    const bool denied = !count && (lower.find("blocked") != std::string::npos || lower.find("denied") != std::string::npos);
+    if (!verification && !denied) return {};
+    const std::string category = verification ? "verification page" : "access restriction";
+    return RetrieverError{verification ? RetrievalCode::VerificationRequired : RetrievalCode::AccessDenied,
+        "Reddit search response was " + category + "; title=\"" + title + "\"; result elements=" +
+        std::to_string(count) + "; usable posts=0; bytes=" + std::to_string(bytes) + "."};
+}
+
 std::optional<std::int64_t> Date(std::string value)
 {
     // Modern rendered listing metadata uses ISO UTC datetimes.
@@ -73,12 +105,7 @@ std::vector<RedditPost> ParseRedditWeb(std::string_view html)
     const std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
         xmlXPathNewContext(doc.get()), xmlXPathFreeContext);
     if (!context) throw std::runtime_error("Invalid Reddit HTML context.");
-    const bool challengeForm = First(context.get(),
-        "//form[.//input[@name='solution'] and .//input[@name='js_challenge'] and .//input[@name='jsc_token']]");
-    if (challengeForm)
-        throw RetrieverFailure({RetrievalCode::VerificationRequired,
-            "Reddit search response was verification page; challenge form detected; bytes=" +
-            std::to_string(html.size()) + "."});
+    if (auto failure = ClassifyAccess(context.get(), html.size())) throw RetrieverFailure(std::move(*failure));
     const auto cards = Select(context.get(), "//shreddit-post | //article[@data-testid='post-container']");
     std::vector<RedditPost> posts;
     static const std::regex path(R"(^/r/([A-Za-z0-9_]{3,21})/comments/([a-z0-9]{1,12})(?:/[^?#]*)?$)");
@@ -119,38 +146,35 @@ std::vector<RedditPost> ParseRedditWeb(std::string_view html)
     {
         context->node = xmlDocGetRootElement(doc.get());
         if (First(context.get(), "//*[@data-testid='search-no-results' or @data-testid='search-empty-state']")) return posts;
-        auto title = Text(First(context.get(), "//title"));
-        // Restrict the diagnostic to a bounded title and structural counts.
-        // Do not include page text, links, request headers, or raw HTML.
-        for (auto& c : title)
-            if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' ';
-        if (title.size() > 120) title.resize(120);
-        if (title.find("://") != std::string::npos || title.find('@') != std::string::npos ||
-            title.find('=') != std::string::npos) title = "(redacted)";
+        const auto title = SafeTitle(context.get());
         const auto count = cards && cards->nodesetval ? cards->nodesetval->nodeNr : 0;
         std::string category = count ? "result elements lacked usable post metadata" : "unsupported search markup";
-        const auto lower = [&] {
-            auto value = title;
-            std::ranges::transform(value, value.begin(), [](unsigned char c) { return std::tolower(c); });
-            return value;
-        }();
-        if (lower.find("blocked") != std::string::npos || lower.find("denied") != std::string::npos)
-            category = "access restriction";
-        else if (lower.find("robot") != std::string::npos || lower.find("verify") != std::string::npos ||
-                 First(context.get(), "//*[@id='challenge-form' or contains(@class,'g-recaptcha')]"))
-            category = "verification page";
-        else if (lower.find("log in") != std::string::npos || lower.find("login") != std::string::npos)
+        auto lower = title;
+        std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (lower.find("log in") != std::string::npos || lower.find("login") != std::string::npos)
             category = "login page";
-        auto message = "Reddit search response was " + category + "; title=\"" +
-            (title.empty() ? "(missing)" : title) + "\"; result elements=" + std::to_string(count) +
-            "; usable posts=0; bytes=" + std::to_string(html.size()) + ".";
-        if (category == "verification page")
-            throw RetrieverFailure({RetrievalCode::VerificationRequired, std::move(message)});
-        if (category == "access restriction")
-            throw RetrieverFailure({RetrievalCode::AccessDenied, std::move(message)});
+        auto message = "Reddit search response was " + category + "; title=\"" + title +
+            "\"; result elements=" + std::to_string(count) + "; usable posts=0; bytes=" +
+            std::to_string(html.size()) + ".";
         throw std::runtime_error(message);
     }
     return posts;
+}
+
+std::optional<RetrieverError> ClassifyRedditDocument(const RetrieverResponse& response)
+{
+    const auto& html = response.renderedHtml ? *response.renderedHtml : response.body;
+    if (html.empty() || html.size() > 1024 * 1024) return {};
+    const std::unique_ptr<xmlDoc, decltype(&xmlFreeDoc)> doc(
+        htmlReadMemory(html.data(), static_cast<int>(html.size()), nullptr, "UTF-8",
+            HTML_PARSE_NONET | HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING | HTML_PARSE_RECOVER), xmlFreeDoc);
+    if (!doc) return {};
+    const std::unique_ptr<xmlXPathContext, decltype(&xmlXPathFreeContext)> context(
+        xmlXPathNewContext(doc.get()), xmlXPathFreeContext);
+    if (!context) return {};
+    auto failure = ClassifyAccess(context.get(), html.size());
+    if (failure) failure->status = response.status;
+    return failure;
 }
 
 } // namespace Scriptorium

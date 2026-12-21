@@ -59,6 +59,13 @@ void Run(const std::filesystem::path& root)
     for (const auto id : {2, 3, 99})
         Reject([&] { ResolveSearchSources({"Shared Title", {id}, 20}, configured); }, "Ineligible explicit source accepted");
 
+    auto constrained = request;
+    constrained.matchMode = "exact";
+    constrained.publishedAfter = 100;
+    const auto unsupported = ResolveSearchSources(constrained, configured);
+    Require(unsupported.sourceStatuses.size() == 1 && unsupported.sourceStatuses[0].status == "ineligible",
+        "Non-Devvit source silently ignored advanced filters");
+
     const auto html = Fixture(root, "results.html");
     const auto parsed = ParseRoyalRoadSearch(html);
     Require(parsed.hits.size() == 3 && parsed.hasNextPage, "Unexpected fixture result count or pagination");
@@ -144,6 +151,37 @@ void Run(const std::filesystem::path& root)
             response.sourceStatuses[1].errorCode == "verification_required",
             "Typed source error discarded successful results or appeared as empty");
     });
+
+    ProviderSearchCompletion finishWaiting;
+    ProviderSearchOperations waitingProviders{
+        {"royalroad", [parsed](const SearchRequest&, ProviderSearchCompletion complete) { complete(parsed, {}); }},
+        {"ao3", [&](const SearchRequest& scoped, ProviderSearchCompletion complete) {
+            Require(scoped.interactionScope && scoped.interactionScope->sourceIds == std::vector<std::string>{"2"},
+                "Waiting source lost its owning instance identity");
+            finishWaiting = std::move(complete);
+        }},
+    };
+    auto waitingSources = resolved;
+    waitingSources.sourceStatuses.push_back({2, "Waiting fixture", "available", {}, "ao3"});
+    auto waitingSearch = request;
+    waitingSearch.interactionScope = InteractionScope{HumanInteractionManager::NewId(), HumanInteractionManager::NewId(), {}};
+    bool partialVisible = false;
+    waitingSearch.progress = [&](const SearchResponse& progress) {
+        if (!progress.results.empty())
+            partialVisible = progress.results.size() == 3 && progress.sourceStatuses[0].status == "success" &&
+                progress.sourceStatuses[1].status == "available";
+    };
+    bool waitingComplete = false;
+    RunSearch(waitingSearch, std::move(waitingSources), waitingProviders, [&](SearchResponse response) {
+        waitingComplete = true;
+        Require(response.results.size() == 3 && response.sourceStatuses[1].errorCode == "verification_required",
+            "Waiting source failure discarded earlier results");
+    });
+    Require(partialVisible && !waitingComplete && finishWaiting, "Independent successful results were unavailable during the wait");
+    ProviderSearchPage waitingFailure;
+    waitingFailure.errorCode = "verification_required";
+    finishWaiting(std::move(waitingFailure), {});
+    Require(waitingComplete, "Waiting source completion did not finish the search");
 
     TemporaryDirectory directory;
     DatabaseService database(directory.Path() / "search.db");

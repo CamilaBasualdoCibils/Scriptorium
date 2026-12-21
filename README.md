@@ -182,8 +182,8 @@ depends on resources from another origin or exceeds its budget may render
 partially. Browser network access stays isolated from the host. Each render
 gets a private profile and uses Chromium's renderer sandbox. The response
 preserves the original HTTP body and exposes rendered HTML separately. Reddit
-Official API requires an HTTP retriever. Reddit verification is checked before
-rendering.
+Official API requires an HTTP retriever. Reddit verification is classified
+before rendering and can request a local human interaction for eligible browser searches.
 
 Source settings show the available retrievers whose capabilities satisfy the
 selected access method. The server checks compatibility again when saving
@@ -197,6 +197,13 @@ conditions that check lifecycle events, quiet windows, delays, and the presence
 or absence of simple CSS selectors. Reddit search accepts result markup or a
 recognized empty state, while publication retrieval waits for a post body.
 These rules are part of the provider and cannot be changed through settings.
+Providers declare successful readiness conditions and supply document
+classification through a separate generic request callback. For HTTP
+retrievers the provider sees the completed response. Chromium also invokes
+the same callback on rendered snapshots while waiting for readiness. A typed
+classification error takes priority over successful readiness, while an
+incomplete document can continue to render. All retrievers remain
+platform-independent.
 
 Chromium needs a non-root runtime that permits creating these namespaces.
 The packaged Docker runtime includes CEF dependencies. Docker hosts that
@@ -215,27 +222,52 @@ does not hide successful results from other sources. The retriever error contrac
 also reserves `javascript_required` for content that needs rendered JavaScript;
 HTTP 200 HTML remains a valid transport response until a source classifies it.
 
-Reddit sources offer two access methods:
+### Human verification in browser searches
 
-- **Public Web (Accountless)** defaults for new sources and requires no
-  environment variables.
-- **Official API** requires a valid OAuth bearer token in `SCRIPTORIUM_REDDIT_ACCESS_TOKEN`, and an identifying
-  `SCRIPTORIUM_REDDIT_USER_AGENT`. Replace expired tokens externally.
-  Existing enabled searchable Reddit sources migrate to Official API;
-  unconfigured sources default to Public Web.
+In TASK-009’s legacy Public Web integration, eligible local searches with Chromium can pause for up to five
+minutes when their provider classifies a verification page. Open the browser
+from Add to Library or Activity to view the retained CEF page and interact with
+its controls. Closing the viewer releases control; Cancel ends the interaction.
+The provider must recognize usable content before the search can resume.
+HTTP retrievers continue to report the typed verification error. Other sources
+can finish independently, and inference starts after metadata retrieval.
 
-Keep tokens outside repository files. Settings responses never return them.
-Both access methods use the existing bounded metadata analysis pipeline.
-The Web parser recognizes structured listing markup; unexpected content and
-access interstitials fail explicitly. Obtain approval covering the selected
-access method and inference use. See [Reddit Data API Terms](https://redditinc.com/policies/data-api-terms).
-Royal Road live requests require `SCRIPTORIUM_ROYALROAD_APPROVED=1` once
-permission has been obtained.
+Interactions are in-memory and scoped to the initiating local browser session.
+Only one viewer can control a session at a time. Frames and input are ephemeral;
+restarting the server invalidates outstanding interactions. The viewer supports
+mouse clicks, scrolling and basic keyboard input. Chromium retains its original
+same-origin GET network restrictions and sandbox. Pages that depend on external
+verification services or form submission may remain incomplete. No challenge
+solving or token replay is performed.
 
-For the opt-in smoke test, configure HFY, Public Web, cURL and a Searching-enabled
-Ollama model, then search for **Nature Of Predators**. Look for **The Nature of
-Predators** by **SpacePaladin15**. Default tests use synthetic HTML and JSON
-with fake inference and no external requests.
+The controlled CEF fixture verifies that a user input changes the actual retained
+page and resumes retrieval. The authorized live r/HFY search for Wearing Power
+Armor to Magic School produced a verification interaction, and the Scriptorium
+viewer displayed Reddit's loading screen. The external verification controls
+were unavailable inside the restricted browser session. No live publication
+or narrative was retrieved, and no LLM story identification was possible.
+
+TASK-009 validation used both native Debug and Release builds with all nine
+CTest entries passing, including the real interactive CEF fixture and both
+independent HTTP retrievers. The frontend build, four publication-display
+tests, source progress fixture, local API ownership checks, GDB entry
+breakpoint, Vite proxy and Ollama readiness checks passed. The
+`scriptorium:task009` production image built and served its frontend and health
+API with both cURL helpers available. Its non-root user and CEF runtime files
+and shared-library dependencies were verified. The default Docker namespace
+policy continues to make Chromium unavailable within that container.
+
+### Reddit access modes (TASK-010)
+
+Reddit sources offer exactly three access modes in Settings → Sources:
+
+- **Offline** is the default for new Reddit sources. It permits reference workflows and issues no live search requests. Legacy Public Web sources migrate to Offline and need reconfiguration.
+- **API Access** retains the existing authorized official Reddit API mode. Set `SCRIPTORIUM_REDDIT_ACCESS_TOKEN` and `SCRIPTORIUM_REDDIT_USER_AGENT` in the backend environment. Existing API selections are preserved.
+- **Devvit Bot** uses standard cURL with a configured HTTPS Devvit external installation base and a managed bearer token. Enter the token in the masked source editor; the backend persists it in the local SQLite settings and returns only its configured status. Changing the endpoint requires a replacement token.
+
+The independent [Devvit companion](Integrations/Reddit/Devvit/scriptoriumbot/README.md) provides a read-only official SDK search and specific-publication endpoint. External Endpoints requires Reddit approval via the [official feature documentation](https://developers.reddit.com/docs/capabilities/server/external-endpoints). Configure the companion's approved subreddit and body-transfer permission, and create the managed token in Developer Settings. The SDK playtest uses the development community overflow menu action **Test HFY story retrieval**. The development upload and moderator action succeeded. The full HFY query returned zero SDK results (`count=0 scanned=0 partial=false`), as did a shorter title-prefix query. A separate one-post public HFY listing returned one post, confirming cross-community listing access. Ordinary signed-in Reddit search found the canonical title with an additional article (`to a Magic School`), but the corrected SDK query still returned zero. The separate moderator-only **Test observed HFY publication** diagnostic retrieved an actual manually observed installment through the SDK: [Wearing Power Armor to a Magic School (198/?)](https://www.reddit.com/r/HFY/comments/1yk1w93/wearing_power_armor_to_a_magic_school_198/), by Jcb112, ID `1yk1w93`, body 34,193 bytes. This verifies actual SDK post-body retrieval; automatic Devvit search and Scriptorium LLM classification remain unresolved. The external path has not been verified with approval and a managed token.
+
+Keep tokens outside repository files. Settings responses never return them. All live modes require approved source and inference use, and the existing Searching-enabled local Ollama model. Legacy Public Web parsing, Chromium and human interaction code remain available for independent testing and other source implementations. Royal Road live requests require `SCRIPTORIUM_ROYALROAD_APPROVED=1` once permission has been obtained.
 
 Cross-provider groups with matching normalized titles and authors are marked
 **Provisional match**. The offline CTest case
@@ -295,27 +327,16 @@ reproducible installations.
 
 ### Reddit story verification
 
-The development verification selects one discovered Reddit Public Web
-publication and retrieves its full post. It sends the local Searching-enabled
-Ollama model bounded, numbered body blocks. A confident story result requires a
-match to the observed publication and requested work, plus valid evidence IDs.
-The diagnostic reports publication identity, classification and verified text
-length. It does not log the post text or write a chapter to the database.
+The development verification selects one observed publication and passes actual bounded post body blocks to the configured local Searching-enabled Ollama model. A confident story result requires a match to the observed publication and requested work, plus valid evidence IDs. The diagnostic reports publication identity, classification and verified text length. It never logs the post prose or writes chapters to the database.
 
-The offline retrieval test exercises a synthetic search and publication with
-fake inference. To run the live development check, first obtain authorization
-for Public Web retrieval and local inference. Start the configured Ollama
-server and select an enabled Public Web HFY source in Settings. Use the source's
-saved retriever ID in the command below.
+The offline retrieval tests exercise synthetic search and publication fixtures using fake inference through both legacy Web and the Devvit companion contract. Once external access and publication transfer are approved, configure an enabled HFY Devvit Bot source and the Ollama model. From the repository root, replace `s.id=1` below with that source's ID. The pipe passes the saved endpoint and token directly to the opt-in test executable without printing the secret or adding it to its command line.
 
 ```sh
-sqlite3 -readonly Data/Config/scriptorium.db 'SELECT providers FROM inference_settings WHERE id=1' |
-  build/debug/Tests/scriptorium_test_RedditDiscovery reddit-story-live     chromium HFY 'Wearing Power Armor to Magic School'
+sqlite3 -readonly Data/Config/scriptorium.db "SELECT json_object('providers',json(i.providers),'endpoint',s.devvit_endpoint,'token',s.devvit_token) FROM source_instances s JOIN inference_settings i ON i.id=1 WHERE s.id=1 AND s.provider_type='reddit' AND s.access_method='devvit' AND s.enabled=1 AND s.searchable=1 AND lower(s.subreddit)='hfy'" |
+  build/debug/Tests/scriptorium_test_RedditDiscovery devvit-story-live HFY 'Wearing Power Armor to Magic School'
 ```
 
-The authorized test returned `verification_required` at Reddit search.
-Chromium surfaced the interstitial before selecting a publication. Local
-Ollama readiness passed, and live story classification remains blocked.
+The legacy Public Web opt-in test encountered `verification_required`. The TASK-010 real Devvit SDK playtest returned zero search results, while the separate observed-post diagnostic retrieved an actual installment body. External Devvit story retrieval remains unverified pending approved External Endpoints access and credentials.
 
 ### Native development
 
@@ -642,9 +663,39 @@ cross-origin blocking, asynchronous same-origin scripts and data, main-frame
 navigation, HTTP denial, readiness, cancellation, deadlines, and rejection
 of a verification document before its script executes. An opt-in public
 HTTPS request to example.com rendered successfully using the CEF native TLS
-stack in both native configurations. No new live Reddit request was made
-after the earlier verification response.
+stack in both native configurations. A subsequent authorized live r/HFY search through native Chromium for
+Wearing Power Armor to Magic School returned HTTP 200 with a verification
+challenge (8410 bytes). The configured local Ollama model was ready, but no
+publication was discovered and no story was verified.
 
 The `scriptorium:native-chromium-final` production image built and passed
 the health, non-root runtime, and bundled CEF dependency checks. Default
 Docker namespace restrictions continue to make Chromium unavailable there.
+
+### TASK-010 validation
+
+Both native configurations passed all nine CTest entries, including migration,
+real controlled Chromium and independent HTTP retrieval, mock Devvit search,
+publication body retrieval and fake inference. The companion's `npm test`
+(four tests), `npm run test:types`, `npm run lint` and `npm run build` passed.
+Frontend build and four publication-display tests passed. A disposable native
+API verified the three access modes, offline blocking, required token,
+replacement, redaction and restart persistence. The GDB entry breakpoint,
+Vite health/API proxy and local Ollama model readiness also passed. The
+`scriptorium:task010` production image built, served the frontend, health and
+access descriptors, and verified the non-root user and packaged CEF/cURL
+libraries. Default Docker namespace restrictions still report Chromium as
+unavailable. No companion npm installation is required by the Docker image.
+
+### TASK-011 Devvit discovery
+
+The companion now uses bounded text and author-listing strategies with exact
+and loose title policies, publication-date filters, ranked post metadata and
+strategy diagnostics. The live playtest discovered installment 198 through the
+title-plus-author search and retrieved 34,193 body bytes. Author-only discovery
+also succeeded. Title-only discovery for the series remains unresolved, while
+an unrelated HFY title-only control and an exact installment query succeeded.
+See the [live matrix and search contract](Integrations/Reddit/Devvit/scriptoriumbot/README.md).
+
+The companion passed eight tests, typecheck, lint and build. Native Debug and
+Release each passed all nine CTest entries, including the mocked Devvit pipeline.

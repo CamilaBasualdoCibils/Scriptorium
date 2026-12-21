@@ -1,9 +1,11 @@
 #include "Retrieval/Retriever.h"
 #include "Retrieval/PageReadiness.h"
+#include "Retrieval/PageReadinessWire.h"
 #include "Providers/SourceProviderRegistry.h"
 #include "Retrieval/Chromium/ChromiumRetriever.hpp"
 #include "Providers/Reddit/RedditSearch.h"
 #include "Providers/Reddit/RedditStory.h"
+#include "Providers/Reddit/RedditDevvitClient.h"
 #include "TestSupport.h"
 
 #include <spdlog/spdlog.h>
@@ -136,6 +138,21 @@ void Loopback(bool impersonate, bool chromium = false)
                 send(connection, partial.data(), partial.size(), MSG_NOSIGNAL);
                 std::this_thread::sleep_for(std::chrono::seconds(3));
             }
+            else if (input.starts_with("GET /generic-terminal "))
+            {
+                const std::string html = "<html><main id='content'>Fixture</main><script>"
+                    "const el=document.createElement('div'); el.id='session-expired'; document.body.append(el);"
+                    "</script></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
+            else if (input.starts_with("GET /interactive-fixture "))
+            {
+                const std::string html = "<html><body><button id='needs-human' style='position:absolute;left:20px;top:20px;width:200px;height:70px' "
+                    "onclick=\"this.remove();document.body.append(Object.assign(document.createElement('main'),{id:'verified-content',textContent:'Human completed fixture'}))\">Continue</button></body></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+            }
             else if (input.starts_with("GET /render-hang "))
             {
                 const std::string html = "<html><script>for (;;) {}</script></html>";
@@ -212,8 +229,8 @@ void Loopback(bool impersonate, bool chromium = false)
         std::stop_source cancel;
         request.cancellation = cancel.get_token();
         std::promise<void> received;
-        request.inspectDocument = [&](const RetrieverResponse&) -> std::optional<RetrieverError> {
-            received.set_value();
+        request.inspectDocument = [&](const RetrieverResponse& response) -> std::optional<RetrieverError> {
+            if (!response.renderedHtml) received.set_value();
             return std::nullopt;
         };
         auto cancelled = std::async(std::launch::async, [&] { return browser.Retrieve(request); });
@@ -262,16 +279,84 @@ void Loopback(bool impersonate, bool chromium = false)
             "Delayed empty result was not recognized");
         request.readiness.reset();
         request.url = origin + "/challenge-fixture";
-        request.inspectDocument = [](const RetrieverResponse& document) -> std::optional<RetrieverError> {
-            try { (void)ParseRedditWeb(document.body); }
-            catch (const RetrieverFailure& failure) { return failure.Error(); }
-            catch (const std::runtime_error&) {}
-            return {};
-        };
+        request.inspectDocument = ClassifyRedditDocument;
         request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
         Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::VerificationRequired &&
             !challengeProbe, "Native Chromium executed a known verification page before inspection");
         request.inspectDocument = {};
+        request.url = origin + "/generic-terminal";
+        request.readiness = PageReadinessPolicy{{{false, {
+            {ReadinessKind::ElementPresent, {}, "[id=never-ready]"},
+        }}}};
+        request.inspectDocument = [](const RetrieverResponse& response) -> std::optional<RetrieverError> {
+            if (response.renderedHtml && response.renderedHtml->find("id=\"session-expired\"") != std::string::npos)
+                return RetrieverError{RetrievalCode::AuthenticationRequired, "Fixture requires authentication.", response.status};
+            return {};
+        };
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        const auto terminal = ExpectBrowserError(browser.Retrieve(request), request.url);
+        Require(terminal.code == RetrievalCode::AuthenticationRequired && terminal.status == 200,
+            "Provider classification waited for an impossible readiness condition");
+        request.inspectDocument = {};
+        request.readiness.reset();
+        request.url = origin + "/interactive-fixture";
+        const auto owner = HumanInteractionManager::NewId();
+        const auto operation = HumanInteractionManager::NewId();
+        const auto controller = HumanInteractionManager::NewId();
+        request.interactionScope = InteractionScope{owner, operation, "Controlled fixture"};
+        request.inspectDocument = [](const RetrieverResponse& response) -> std::optional<RetrieverError> {
+            const auto& html = response.renderedHtml ? *response.renderedHtml : response.body;
+            if (html.find("id='needs-human'") != std::string::npos || html.find("id=\"needs-human\"") != std::string::npos)
+                return RetrieverError{RetrievalCode::VerificationRequired, "Fixture requires human input.", response.status};
+            return {};
+        };
+        request.readiness = PageReadinessPolicy{{{false, {{ReadinessKind::ElementPresent, {}, "[id=verified-content]"}}}}};
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        std::stop_source interactionStop;
+        request.cancellation = interactionStop.get_token();
+        auto waiting = std::async(std::launch::async, [&] { return browser.Retrieve(request); });
+        auto& manager = HumanInteractionManager::Instance();
+        std::string interactionId;
+        try
+        {
+            for (unsigned i = 0; i < 150 && interactionId.empty(); ++i)
+            {
+                const auto entries = manager.List(owner);
+                if (!entries.empty()) interactionId = entries.front().id;
+                else std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            Require(!interactionId.empty(), "Browser did not request human assistance");
+            Require(!manager.Claim(HumanInteractionManager::NewId(), interactionId, controller), "Another owner claimed interaction");
+            Require(manager.Claim(owner, interactionId, controller), "Could not claim fixture browser");
+            Require(!manager.Claim(owner, interactionId, HumanInteractionManager::NewId()), "Second controller claimed browser");
+            std::optional<std::string> pixels;
+            for (unsigned i = 0; i < 100 && !pixels; ++i)
+            {
+                pixels = manager.Frame(owner, interactionId, controller);
+                if (!pixels) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            Require(pixels && pixels->starts_with("BM") && pixels->size() == 54 + 800 * 600 * 4, "No real CEF offscreen frame was delivered");
+            Json::Value event;
+            event["kind"] = "click"; event["x"] = 100; event["y"] = 50;
+            Require(manager.Input(owner, interactionId, controller, event), "Fixture click was not relayed");
+            Require(waiting.wait_for(std::chrono::seconds(8)) == std::future_status::ready, "Interactive retrieval did not resume");
+            const auto result = waiting.get();
+            if (auto* failure = std::get_if<RetrieverError>(&result)) throw std::runtime_error(failure->message);
+            const auto& response = std::get<RetrieverResponse>(result);
+            Require(response.renderedHtml && response.renderedHtml->find("Human completed fixture") != std::string::npos &&
+                manager.Inspect(owner, interactionId)->state == HumanInteractionState::Completed,
+                "Browser did not return the actual post-interaction document");
+        }
+        catch (...)
+        {
+            interactionStop.request_stop();
+            if (!interactionId.empty()) manager.Cancel(owner, interactionId);
+            throw;
+        }
+        request.interactionScope.reset();
+        request.inspectDocument = {};
+        request.readiness.reset();
+        request.cancellation = {};
         request.url = origin + "/render-mutating";
         request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::Timeout,
@@ -287,6 +372,12 @@ void Loopback(bool impersonate, bool chromium = false)
             "Hung Chromium page ignored the request deadline");
         return;
     }
+    auto classificationRequest = request;
+    classificationRequest.url = origin + "/challenge-fixture";
+    classificationRequest.inspectDocument = ClassifyRedditDocument;
+    const auto classified = ExpectBrowserError(retrieve(classificationRequest), classificationRequest.url);
+    Require(classified.code == RetrievalCode::VerificationRequired && classified.status == 200,
+        "HTTP retriever did not execute the shared provider classification");
     const auto result = retrieve(request);
     const auto& response = std::get<RetrieverResponse>(result);
     Require(response.body == std::string("a\0b", 3) && response.effectiveUrl == origin + "/binary", "Binary response or redirect failed");
@@ -361,6 +452,32 @@ void Loopback(bool impersonate, bool chromium = false)
 void Run()
 {
     using namespace std::chrono_literals;
+    auto& interactions = HumanInteractionManager::Instance();
+    const auto owner = HumanInteractionManager::NewId();
+    const auto other = HumanInteractionManager::NewId();
+    const auto id = interactions.Request({owner, HumanInteractionManager::NewId(), "Fixture"}, "http://fixture",
+        {[] { return std::optional<std::string>("frame"); }, [](const Json::Value&) { return true; }});
+    Require(id && !interactions.Inspect(other, *id), "Interaction ownership was not isolated");
+    Require(interactions.Claim(owner, *id, owner) && !interactions.Claim(owner, *id, other), "Interaction controller was not exclusive");
+    Require(interactions.Cancel(owner, *id) && interactions.Cancel(owner, *id), "Cancellation was not idempotent");
+    Require(!interactions.Frame(owner, *id, owner), "Cancelled resource remained accessible");
+
+    const auto completed = interactions.Request({owner, HumanInteractionManager::NewId(), "Fixture"}, "http://fixture",
+        {[] { return std::optional<std::string>("frame"); }, [](const Json::Value&) { return true; }});
+    Require(completed && interactions.Claim(owner, *completed, owner), "Cannot claim completion fixture");
+    interactions.Finish(*completed, HumanInteractionState::Completed);
+    interactions.Finish(*completed, HumanInteractionState::Failed);
+    Require(interactions.Inspect(owner, *completed)->state == HumanInteractionState::Completed &&
+        !interactions.Cancel(owner, *completed), "Terminal state was overwritten");
+    HumanInteractionManager restarted;
+    Require(!restarted.Inspect(owner, *completed), "A new manager recovered an invalid browser session");
+    const auto expires = interactions.Request({owner, HumanInteractionManager::NewId(), "Fixture"}, "http://fixture",
+        {[] { return std::optional<std::string>("frame"); }, [](const Json::Value&) { return true; }}, 1s);
+    Require(expires && interactions.Claim(owner, *expires, owner), "Cannot claim expiry fixture");
+    std::this_thread::sleep_for(1s);
+    Require(interactions.Inspect(owner, *expires)->state == HumanInteractionState::Expired &&
+        !interactions.Frame(owner, *expires, owner), "Expired interaction retained its resource");
+
     PageReadinessTracker readiness;
     const auto start = PageReadinessTracker::Clock::time_point{};
     readiness.BeginDocument();
@@ -374,6 +491,12 @@ void Run()
     readiness.BeginDocument();
     readiness.LoadComplete(start + 1s);
     Require(!readiness.Observe(initial, "<p>Old</p>", false, start + 2s), "Stale document was accepted");
+
+    PageReadinessPolicy genericPolicy{{{true, {{ReadinessKind::ElementPresent, {}, "[id=content]"}}}}};
+    const auto decodedPolicy = DecodePageReadiness(EncodePageReadiness(genericPolicy));
+    Require(decodedPolicy && decodedPolicy->groups.size() == 1, "Readiness policy was not preserved across the helper boundary");
+    genericPolicy.groups[0].conditions[0].selector = "script:invalid(";
+    Require(!DecodePageReadiness(EncodePageReadiness(genericPolicy)), "Invalid provider selector accepted");
 
     const auto* reddit = FindSourceProvider("reddit");
     const auto* curlDescriptor = FindRetriever("curl");
@@ -524,6 +647,60 @@ void Run()
     const auto& story = std::get<StoryVerification>(verified);
     Require(story.classification == StoryClassification::Story && story.narrativeBytes == narrative.size() &&
         story.evidence == std::vector<unsigned>{1} && calls == 2, "Actual publication evidence did not verify");
+    SearchRequest devvit = search;
+    devvit.accessMethod = "devvit";
+    devvit.author = "ExampleAuthor";
+    devvit.matchMode = "exact";
+    devvit.publishedAfter = 99;
+    devvit.publishedBefore = 101;
+    devvit.devvit = {"https://scriptoriumbot-fixture-external.devvit.net", "devvit_at_fixture"};
+    unsigned companionCalls{};
+    devvit.retrieve = [&](const RetrieverRequest& outbound) -> RetrieverResult {
+        ++companionCalls;
+        Require(outbound.method == "POST" && outbound.maxRequests == 1 &&
+            outbound.url.starts_with(devvit.devvit.endpoint + "/external/v1/") &&
+            std::ranges::find(outbound.headers, std::pair<std::string, std::string>{"Authorization", "Bearer devvit_at_fixture"}) != outbound.headers.end(),
+            "Devvit request did not use scoped HTTPS bearer contract");
+        Json::Value input;
+        Require(Json::Reader().parse(outbound.body, input, false), "Invalid Devvit request body");
+        Json::Value post;
+        Require(Json::Reader().parse(R"({"id":"abc","subreddit":"HFY","title":"The Glass Frontier","author":"ExampleAuthor","permalink":"https://www.reddit.com/r/HFY/comments/abc/frontier/","createdUtc":100,"flair":"Story"})", post, false), "Invalid fixture");
+        Json::Value reply;
+        reply["version"] = 1; reply["count"] = 1; reply["partial"] = false;
+        if (outbound.url.ends_with("/search"))
+        {
+            Require(input["query"] == devvit.query && input["subreddit"] == "HFY" && input["limit"] == 25 &&
+                input["author"] == "ExampleAuthor" && input["matchMode"] == "exact" && input["publishedAfter"] == 99 &&
+                input["publishedBefore"] == 101, "Devvit query scope changed");
+            post["quality"] = "exact"; post["relevance"] = 100; post["strategies"].append("author_listing");
+            reply["partial"] = true; reply["posts"].append(post); reply["cursor"] = Json::Value{};
+        }
+        else
+        {
+            Require(outbound.url.ends_with("/post") && input["id"] == "t3_abc" && input["search"]["subreddit"] == "HFY", "Devvit post scope changed");
+            post["body"] = narrative + "\n\nAuthor note: thank you.";
+            post["links"] = Json::Value(Json::arrayValue);
+            reply["post"] = post;
+        }
+        return RetrieverResponse{200, {}, CompactJson(reply), outbound.url};
+    };
+    const auto devvitPage = DiscoverReddit(devvit, MakeRedditTransport(), [&](const auto& messages, const auto& tools, const auto& schema, auto deadline) {
+        const auto prompt = messages[1]["content"].asString();
+        Require(prompt.find("author_listing") != std::string::npos && prompt.find("matchQuality") != std::string::npos,
+            "Devvit match provenance was not available to inference");
+        return analysis(messages, tools, schema, deadline);
+    }, {});
+    Require(devvitPage.hits.size() == 1 && !devvitPage.warning.empty() && devvitPage.hits[0].canonicalUrl.ends_with("/frontier/"), "Devvit metadata did not reach fake inference");
+    const auto devvitStory = VerifyRedditStory(devvit, devvitPage.hits[0], storyModel, {});
+    Require(std::get<StoryVerification>(devvitStory).classification == StoryClassification::Story &&
+        std::get<StoryVerification>(devvitStory).narrativeBytes == narrative.size() && companionCalls == 2, "Devvit publication evidence did not verify");
+    devvit.retrieve = [](const RetrieverRequest&) -> RetrieverResult { return RetrieverError{RetrievalCode::RateLimited, "Fixture rate limit", 429}; };
+    Require(std::get<RetrieverError>(VerifyRedditStory(devvit, devvitPage.hits[0], storyModel, {})).code == RetrievalCode::RateLimited,
+        "Devvit typed rate limit was discarded");
+    auto offline = devvit;
+    offline.accessMethod = "offline";
+    offline.retrieve = [](const RetrieverRequest&) -> RetrieverResult { throw std::logic_error("Offline source performed a network request"); };
+    Reject([&]{ MakeRedditTransport()(offline, AnalysisClock::now() + std::chrono::seconds(10), {}); }, "Offline accepted live retrieval");
     for (const auto* verdict : {
         R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"certain","evidence":[99]})",
         R"({"publicationId":"other","classification":"story","workMatch":true,"confidence":"certain","evidence":[1]})",

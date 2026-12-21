@@ -18,6 +18,8 @@ enum class SearchAvailability { Available, Disabled, NotImplemented, Blocked };
 SearchAvailability GetSearchAvailability(const SourceInstance& source);
 std::string_view SearchAvailabilityCode(SearchAvailability availability);
 
+struct SearchResponse;
+
 struct SearchRequest {
     std::string query;
     std::vector<SourceInstanceId> sources;
@@ -30,6 +32,13 @@ struct SearchRequest {
     std::string retriever{"curl"};
     std::string accessMethod{"public_web"};
     Retrieve retrieve;
+    std::optional<InteractionScope> interactionScope;
+    std::function<void(std::chrono::milliseconds)> onHumanWait;
+    std::function<void(const SearchResponse&)> progress;
+    DevvitConnection devvit;
+    std::string matchMode{"auto"};
+    std::optional<std::int64_t> publishedAfter;
+    std::optional<std::int64_t> publishedBefore;
 };
 
 struct SearchSource {
@@ -85,6 +94,7 @@ struct SearchSourceStatus {
     std::string retriever{"curl"};
     std::string accessMethod{"public_web"};
     std::string errorCode;
+    DevvitConnection devvit;
 };
 
 struct SearchResponse {

@@ -31,7 +31,7 @@ public:
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
     void GetViewRect(CefRefPtr<CefBrowser>, CefRect& rect) override;
-    void OnPaint(CefRefPtr<CefBrowser>, PaintElementType, const RectList&, const void*, int, int) override {}
+    void OnPaint(CefRefPtr<CefBrowser>, PaintElementType, const RectList&, const void*, int, int) override;
     bool OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest>, bool, bool) override;
     bool OnBeforePopup(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int, const CefString&, const CefString&,
         CefLifeSpanHandler::WindowOpenDisposition, bool, const CefPopupFeatures&, CefWindowInfo&, CefRefPtr<CefClient>&,
@@ -40,6 +40,7 @@ public:
     void OnDocumentAvailableInMainFrame(CefRefPtr<CefBrowser>) override;
     void OnLoadEnd(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, int) override;
     void OnBeforeClose(CefRefPtr<CefBrowser>) override;
+    void OnAfterCreated(CefRefPtr<CefBrowser>) override;
     bool Succeeded() const { return succeeded_; }
 
 private:
@@ -60,9 +61,16 @@ private:
     std::unordered_set<uint64_t> activeRequests_;
     std::atomic_uint resourceRevision_{};
     unsigned observedRevision_{};
-    void ObserveMarkup(CefRefPtr<CefBrowser>, std::uint64_t, std::string, std::unordered_set<std::string>);
+    std::optional<Scriptorium::RetrieverError> InspectSnapshot(const std::string& markup);
+    std::mutex snapshotMutex_;
+    void ObserveMarkup(CefRefPtr<CefBrowser>, std::uint64_t, std::string, std::unordered_set<std::string>,
+        std::optional<Scriptorium::RetrieverError>);
     std::vector<std::string> selectors_;
     Scriptorium::PageReadinessTracker readiness_;
+    void PollInput(CefRefPtr<CefBrowser>);
+    std::chrono::steady_clock::time_point InteractionDeadline() const;
+    std::chrono::steady_clock::time_point lastFrame_{};
+    bool closing_{};
     bool captureScheduled_{};
     bool succeeded_{};
     IMPLEMENT_REFCOUNTING(ChromiumClient);

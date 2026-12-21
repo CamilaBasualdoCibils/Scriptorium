@@ -146,8 +146,8 @@ export default function SourcesPage() {
                       {source.searchable ? 'Search enabled' : 'Search disabled'}
                     </Badge>
                   </Group>
-                  <Text size="sm" c="dimmed">{source.retriever === 'curl' ? 'cURL' : 'cURL Impersonate'}
-                    {source.providerType === 'reddit' && (source.accessMethod === 'official_api' ? ' · Official API' : ' · Public Web')}
+                  <Text size="sm" c="dimmed">{source.providerType === 'reddit' && source.accessMethod === 'offline' ? 'No live retrieval' : source.retriever === 'curl' ? 'cURL' : source.retriever === 'chromium' ? 'Chromium' : 'cURL Impersonate'}
+                    {source.providerType === 'reddit' && (source.accessMethod === 'official_api' ? ' · API Access' : source.accessMethod === 'devvit' ? ' · Devvit Bot' : ' · Offline')}
                   </Text>
                   {source.searchAvailability === 'blocked' && <Text size="sm" c="orange">Search blocked. Check retrieval and access settings.</Text>}
                   <Text size="sm">Acquisition: {provider?.implemented ? 'Unavailable' : 'Not implemented'}</Text>

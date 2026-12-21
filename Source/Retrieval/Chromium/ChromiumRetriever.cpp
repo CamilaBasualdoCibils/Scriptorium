@@ -110,6 +110,7 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
     BrowserNetwork::RelayServer relay(std::filesystem::path(profile.path) / "network.sock", *origin, fixture);
     if (!relay.Ready()) return RetrieverError{relay.Restricted() ? RetrievalCode::AccessDenied : RetrievalCode::DnsFailure,
         "Chromium could not establish an allowed network destination."};
+    if (request.interactionScope) std::ofstream(std::filesystem::path(profile.path) / "interaction-enabled");
     Json::StreamWriterBuilder writer;
     writer["indentation"] = "";
     auto payload = EncodeRequest(request, fixture);
@@ -142,6 +143,47 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
         return RetrieverError{RetrievalCode::Unavailable, "Cannot launch isolated Chromium.",
             {}, {}, std::error_code(spawned, std::generic_category())};
     std::optional<RetrieverResponse> document;
+    auto deadline = request.deadline;
+    auto& interactions = HumanInteractionManager::Instance();
+    std::optional<std::string> interaction;
+    std::optional<std::chrono::steady_clock::time_point> humanStarted;
+    struct CleanupInteraction {
+        HumanInteractionManager& manager;
+        std::optional<std::string>& id;
+        ~CleanupInteraction() { if (id) manager.Finish(*id, HumanInteractionState::Failed); }
+    } cleanup{interactions, interaction};
+    const std::filesystem::path profileDirectory(profile.path);
+    const auto beginInteraction = [&]() {
+        if (interaction) return true;
+        if (!request.interactionScope) return false;
+        InteractionResource resource;
+        resource.frame = [profileDirectory]() -> std::optional<std::string> {
+            std::ifstream file(profileDirectory / "frame.bmp", std::ios::binary | std::ios::ate);
+            if (!file || file.tellg() != 54 + 800 * 600 * 4) return {};
+            file.seekg(0);
+            std::string pixels(54 + 800 * 600 * 4, '\0');
+            if (!file.read(pixels.data(), pixels.size())) return {};
+            return pixels;
+        };
+        resource.input = [profileDirectory](const Json::Value& event) {
+            const auto destination = profileDirectory / "input-event";
+            if (std::filesystem::exists(destination)) return false;
+            const auto staged = profileDirectory / "input-staged";
+            std::ofstream output(staged, std::ios::binary);
+            output << Json::writeString(Json::StreamWriterBuilder{}, event);
+            output.close();
+            std::error_code error;
+            std::filesystem::rename(staged, destination, error);
+            return !error;
+        };
+        interaction = interactions.Request(*request.interactionScope, origin->Base(), std::move(resource));
+        if (!interaction) return false;
+        humanStarted = std::chrono::steady_clock::now();
+        deadline = *humanStarted + std::chrono::minutes(5);
+        std::ofstream(profileDirectory / "interaction-deadline") << deadline.time_since_epoch().count();
+        std::ofstream(profileDirectory / "interactive");
+        return true;
+    };
     int status{};
     for (;;)
     {
@@ -149,13 +191,24 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
         if (waited == pid) break;
         if (waited < 0 && errno != EINTR)
             return RetrieverError{RetrievalCode::Unavailable, "Cannot wait for Chromium."};
-        if (request.cancellation.stop_requested() || std::chrono::steady_clock::now() >= request.deadline)
+        if (request.cancellation.stop_requested() || std::chrono::steady_clock::now() >= deadline)
         {
             StopRenderer(pid);
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             const bool cancelled = request.cancellation.stop_requested();
             return RetrieverError{cancelled ? RetrievalCode::Cancelled : RetrievalCode::Timeout,
                 cancelled ? "Chromium retrieval cancelled." : "Chromium retrieval timed out."};
+        }
+        if (interaction)
+        {
+            const auto state = interactions.Inspect(request.interactionScope->owner, *interaction);
+            if (!state || !HumanInteractionManager::Active(state->state))
+            {
+                StopRenderer(pid);
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                return RetrieverError{state && state->state == HumanInteractionState::Expired
+                    ? RetrievalCode::Timeout : RetrievalCode::Cancelled, "Human interaction ended."};
+            }
         }
         const auto received = std::filesystem::path(profile.path) / "document";
         if (std::ifstream file(received, std::ios::binary); file)
@@ -182,6 +235,27 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
                         if (request.inspectDocument) failure = request.inspectDocument(*document);
                         approved = !failure;
                     }
+                    if (failure && failure->code == RetrievalCode::VerificationRequired && beginInteraction())
+                    {
+                        // The original document is released only after the owner
+                        // attaches. The helper remains the same browser.
+                        while (std::chrono::steady_clock::now() < deadline && !request.cancellation.stop_requested())
+                        {
+                            const auto state = interactions.Inspect(request.interactionScope->owner, *interaction);
+                            if (!state || !HumanInteractionManager::Active(state->state)) break;
+                            if (state->state == HumanInteractionState::InProgress) { approved = true; break; }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                        }
+                        if (approved) failure.reset();
+                        else
+                        {
+                            const auto state = interactions.Inspect(request.interactionScope->owner, *interaction);
+                            const bool expired = std::chrono::steady_clock::now() >= deadline ||
+                                (state && state->state == HumanInteractionState::Expired);
+                            failure = RetrieverError{expired ? RetrievalCode::Timeout : RetrievalCode::Cancelled,
+                                expired ? "Human interaction expired." : "Human interaction cancelled."};
+                        }
+                    }
                     if (failure)
                     {
                         StopRenderer(pid);
@@ -200,6 +274,49 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
                 return RetrieverError{RetrievalCode::InvalidResponse, "Chromium document inspection failed."};
             }
             if (request.inspectDocument) std::ofstream(std::filesystem::path(profile.path) / "document-approved");
+        }
+        const auto snapshot = std::filesystem::path(profile.path) / "snapshot";
+        if (std::ifstream file(snapshot, std::ios::binary); file)
+        {
+            Json::Value message;
+            Json::Value decision;
+            try
+            {
+                if (!Json::Reader().parse(file, message, false) || !message["renderedHtml"].isString())
+                    throw std::runtime_error("Invalid snapshot.");
+                const auto markup = message["renderedHtml"].asString();
+                if (markup.size() > request.maxBytes)
+                    decision = EncodeResult(RetrieverError{RetrievalCode::ResponseTooLarge, "Browser snapshot exceeds the byte budget."});
+                else
+                {
+                    auto decoded = DecodeResult(message);
+                    auto& response = std::get<RetrieverResponse>(decoded);
+                    response.renderedHtml = markup;
+                    if (request.inspectDocument)
+                        if (auto failure = request.inspectDocument(response))
+                        {
+                            if (failure->code != RetrievalCode::VerificationRequired || !beginInteraction())
+                                decision = EncodeResult(*failure);
+                            else
+                            {
+                                // A challenged snapshot cannot satisfy readiness.
+                                decision["waiting"] = true;
+                            }
+                        }
+                }
+            }
+            catch (const std::exception&)
+            {
+                decision = EncodeResult(RetrieverError{RetrievalCode::InvalidResponse, "Browser snapshot classification failed."});
+            }
+            file.close();
+            std::filesystem::remove(snapshot);
+            const auto staged = std::filesystem::path(profile.path) / "snapshot-decision-staged";
+            {
+                std::ofstream output(staged, std::ios::binary);
+                output << Json::writeString(writer, decision);
+            }
+            std::filesystem::rename(staged, std::filesystem::path(profile.path) / "snapshot-decision");
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -228,6 +345,12 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
         auto mapped = MapHttpResponse(std::move(response), false);
         if (auto* page = std::get_if<RetrieverResponse>(&mapped); page && request.inspectDocument && !document)
             if (auto failure = request.inspectDocument(*page)) return *failure;
+        if (interaction && std::holds_alternative<RetrieverResponse>(mapped))
+        {
+            interactions.Finish(*interaction, HumanInteractionState::Completed);
+            if (humanStarted && request.onHumanWait)
+                request.onHumanWait(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - *humanStarted));
+        }
         return mapped;
     }
     catch (const std::exception&) { return RetrieverError{RetrievalCode::InvalidResponse, "Invalid Chromium response."}; }

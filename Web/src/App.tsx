@@ -3,6 +3,7 @@ import { useDisclosure } from '@mantine/hooks';
 import { useEffect } from 'react';
 import { NavLink as RouterNavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Dashboard from './pages/Dashboard';
+import InteractionList from './features/interactions/InteractionList';
 import LibraryPage from './pages/LibraryPage';
 import InferencePage from './pages/Settings/Inference/InferencePage';
 import RetrieversPage from './pages/Settings/RetrieversPage';
@@ -61,7 +62,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/library" element={<LibraryPage />} />
-          <Route path="/activity" element={<Title order={1}>Activity</Title>} />
+          <Route path="/activity" element={<InteractionList />} />
           <Route path="/settings" element={<Navigate replace to="/settings/sources" />} />
           <Route path="/settings/sources" element={<SourcesPage />} />
           <Route path="/settings/retrievers" element={<RetrieversPage />} />

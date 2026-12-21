@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PageReadiness.h"
+#include "Interactions/HumanInteractionManager.h"
 
 #include <chrono>
 #include <functional>
@@ -22,6 +23,7 @@ enum class RetrievalCode {
     Timeout, Cancelled, AuthenticationRequired, AccessDenied, RateLimited, VerificationRequired,
     NotFound, UnexpectedHttpStatus, ResponseTooLarge, InvalidResponse, RequestBudgetExceeded, JavaScriptRequired
 };
+
 
 struct RetrieverError {
     RetrievalCode code;
@@ -55,8 +57,13 @@ struct RetrieverRequest {
     std::size_t maxBytes{2 * 1024 * 1024};
     unsigned maxRequests{3};
     bool revalidate{};
+    // Provider classification: inspect the raw response, then each rendered
+    // snapshot when supported. A returned error terminates retrieval; no error
+    // permits the independent readiness policy to continue.
     std::function<std::optional<RetrieverError>(const RetrieverResponse&)> inspectDocument;
     std::optional<PageReadinessPolicy> readiness;
+    std::optional<InteractionScope> interactionScope;
+    std::function<void(std::chrono::milliseconds)> onHumanWait;
     bool requireRenderedDom{};
 };
 

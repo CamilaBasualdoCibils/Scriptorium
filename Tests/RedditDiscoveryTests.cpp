@@ -331,10 +331,19 @@ void OllamaSmoke()
 }
 
 // Explicit opt-in, using the caller's saved Public Web source and inference settings.
-void LiveStory(std::string retriever, std::string subreddit, std::string query)
+void LiveStory(std::string retriever, std::string subreddit, std::string query, bool devvit = false)
 {
     Json::Value providers;
     Require(Json::Reader().parse(std::cin, providers, false), "Expected configured inference providers on stdin");
+    DevvitConnection connection;
+    if (devvit)
+    {
+        Require(providers.isObject() && providers["providers"].isArray() && providers["endpoint"].isString() && providers["token"].isString(),
+            "Expected approved Devvit endpoint, token and inference providers on stdin");
+        connection = {providers["endpoint"].asString(), providers["token"].asString()};
+        auto configuredProviders = providers["providers"];
+        providers = std::move(configuredProviders);
+    }
     std::string reason;
     const auto profile = ResolveSearchModel(providers, reason);
     Require(profile.has_value(), reason.c_str());
@@ -349,7 +358,8 @@ void LiveStory(std::string retriever, std::string subreddit, std::string query)
             request.retriever = retriever;
             request.subreddit = subreddit;
             request.query = query;
-            request.accessMethod = "public_web";
+            request.accessMethod = devvit ? "devvit" : "public_web";
+            request.devvit = connection;
             request.retrieve = MakeRetriever(retriever);
             AnalysisLimits limits;
             limits.timeout = std::chrono::seconds(std::min(120u, profile->timeoutSeconds));
@@ -363,8 +373,8 @@ void LiveStory(std::string retriever, std::string subreddit, std::string query)
             const auto result = VerifyRedditStory(request, candidate, model, limits);
             if (const auto* error = std::get_if<RetrieverError>(&result)) throw RetrieverFailure(*error);
             const auto& story = std::get<StoryVerification>(result);
-            spdlog::info("{} | source=Reddit | publication={} | url={} | narrativeBytes={}",
-                story.diagnostic, candidate.externalWorkId, candidate.canonicalUrl, story.narrativeBytes);
+            spdlog::info("{} | source=Reddit | title={} | author={} | publication={} | url={} | narrativeBytes={} | certain={}",
+                story.diagnostic, candidate.title, candidate.author.value_or(""), candidate.externalWorkId, candidate.canonicalUrl, story.narrativeBytes, story.modelCertain);
             Require(story.classification == StoryClassification::Story, "Live narrative verification was inconclusive");
         }
         catch (...) { failure = std::current_exception(); }
@@ -383,6 +393,11 @@ int main(int argc, char** argv)
     using namespace Scriptorium::Tests;
     try
     {
+        if (argc == 4 && std::string_view(argv[1]) == "devvit-story-live")
+        {
+            LiveStory("curl", argv[2], argv[3], true);
+            return EXIT_SUCCESS;
+        }
         if (argc == 5 && std::string_view(argv[1]) == "reddit-story-live")
         {
             LiveStory(argv[2], argv[3], argv[4]);

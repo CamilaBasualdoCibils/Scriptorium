@@ -36,15 +36,17 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 ## Settings
 
+**Retrievers retrieve. Content providers define what to retrieve, when it is ready, and how to interpret it. Retrievers must never contain platform-specific implementations.**
+
 - A source provider describes one publication platform. A source instance stores installation-wide preferences and platform settings. Allow multiple instances per provider and keep descriptor capabilities separate from runtime readiness.
 - Persist source instances through the SQLite repository and versioned API. Keep provider setting validation on the backend, and keep enabled and search inclusion preferences independent.
 - A search-included Reddit instance requires one subreddit. Store the bare subreddit name. Keep approved discovery and acquisition readiness separate. URL import remains a UI shell. Discovery reports actual provider availability separately from search preferences.
 
 - Use the shared settings save and navigation warning UI on settings pages. Inference settings store external server configurations. The enabled flag is a preference and does not establish connectivity.
 
-- Reddit discovery uses the selected Public Web or Official API mode, with API credentials required only in Official API mode, and one explicit Searching permission on an eligible loopback Ollama provider. Keep model tools scoped to previously observed post metadata. Do not request Reddit prose or comments for discovery. Cross-provider title and author matching is provisional.
+- Reddit discovery uses Offline, API Access or Devvit Bot. Offline and migrated legacy Public Web sources issue no live requests. API Access retains its authorized credentials; Devvit Bot uses only standard cURL and an approved HTTPS installation endpoint with a managed token. Live discovery requires one explicit Searching permission on an eligible loopback Ollama provider. Keep model tools scoped to previously observed post metadata. Do not request Reddit prose or comments for discovery. Obtain publication bodies only for explicitly scoped, permitted story verification. Cross-provider title and author matching is provisional.
 
-- Keep access method requirements in the provider descriptor. Validate them against advertised retriever capabilities before saving or running a search. Keep page readiness rules out of user-editable settings.
+- Keep access method requirements in the provider descriptor. Validate them against advertised retriever capabilities before saving or running a search. Keep page readiness rules out of user-editable settings. All retrievers must be source-independent; providers own selectors and document classification.
 - Source network requests use the selected retriever through the discovery coordinator. Preserve typed failures, credential separation, and authorization requirements across access methods.
 - Classify platform verification pages in the source parser and surface a typed per-source failure. Never include raw challenge HTML or token values in diagnostics.
 
@@ -67,3 +69,7 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 - Keep story verification scoped to a discovered publication. Validate evidence against actual retrieved body blocks and report only identity, classification, and length in diagnostics.
 - Use the pinned official CEF binaries for Chromium. Use CEF native networking for Chromium, keep browser network access isolated, and preserve raw HTTP metadata and body separately from the DOM. Keep Chromium’s renderer sandbox enabled.
+
+- Human interactions are operation-scoped, owner-scoped, bounded and ephemeral. Only the owning operation may validate completion. Retain the original isolated browser for authorized human input and preserve network scope and sandbox restrictions. Never automate challenges or expose raw browser control, cookies, input or frames in logs. Keep inference workers available during human waits.
+
+- Keep the Devvit companion read-only, scoped to approved public data, and independently built. Devvit handles SDK and managed-token authentication; Scriptorium owns inference, story identification and result grouping. Never persist companion publication prose or log tokens or raw content.

@@ -8,6 +8,12 @@ namespace Scriptorium {
 
 using SourceInstanceId = std::int64_t;
 
+struct DevvitConnection {
+    std::string endpoint;
+    std::string token;
+    bool operator==(const DevvitConnection&) const = default;
+};
+
 struct SourceSettings {
     std::string providerType;
     std::string name;
@@ -17,6 +23,7 @@ struct SourceSettings {
     std::string flair;
     std::string retriever{"curl"};
     std::string accessMethod{"public_web"};
+    DevvitConnection devvit;
 };
 
 struct SourceInstance {

@@ -38,7 +38,7 @@ export default function SourceEditor({ providers, settings, saving, onChange }: 
     const next = providers.find((entry) => entry.type === value);
     if (!next || next.type === settings?.providerType) return;
     onChange({ providerType: next.type, name: settings?.name ?? '', enabled: false,
-      searchable: false, retriever: 'curl', accessMethod: 'public_web', configuration: {} });
+      searchable: false, retriever: 'curl', accessMethod: next.type === 'reddit' ? 'offline' : 'public_web', configuration: {} });
   }
 
   function update(patch: Partial<SourceSettings>) {
@@ -53,7 +53,7 @@ export default function SourceEditor({ providers, settings, saving, onChange }: 
           data={providers.map(({ type, displayName }) => ({ value: type, label: displayName }))} />
         {settings && provider && <SourceFormFields provider={provider} settings={settings} onChange={update} />}
         {error && <Alert color="red">{error}</Alert>}
-        {settings && <Select label="Retriever" value={settings.retriever} allowDeselect={false}
+        {settings && !(settings.providerType === 'reddit' && ['offline', 'devvit'].includes(settings.accessMethod)) && <Select label="Retriever" value={settings.retriever} allowDeselect={false}
           description={invalidSelection
             ? compatible.length ? 'The saved retriever is unavailable or incompatible. Select a compatible retriever.'
               : 'No compatible retriever is available for this access method.'

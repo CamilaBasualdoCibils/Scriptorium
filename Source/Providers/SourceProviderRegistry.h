@@ -21,6 +21,8 @@ struct SourceProviderDescriptor {
 
   std::optional<RetrievalRequirements> Requirements(std::string_view accessMethod) const
   {
+    if (type == "reddit" && accessMethod == "offline") return RetrievalRequirements{.http = false};
+    if (type == "reddit" && accessMethod == "devvit") return RetrievalRequirements{.authenticatedHttp = true};
     if (accessMethod == "public_web") return RetrievalRequirements{};
     if (accessMethod == "official_api") return officialApi;
     return std::nullopt;

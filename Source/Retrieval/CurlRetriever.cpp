@@ -267,7 +267,14 @@ RetrieverResult Execute(const RetrieverRequest& request, bool fixture, bool impe
 
 Retrieve MakeCurlBackend(bool impersonate, bool fixture)
 {
-    return [impersonate, fixture](const RetrieverRequest& request) { return Execute(request, fixture, impersonate); };
+    return [impersonate, fixture](const RetrieverRequest& request) -> RetrieverResult {
+        auto result = Execute(request, fixture, impersonate);
+        if (auto* response = std::get_if<RetrieverResponse>(&result); response && request.inspectDocument)
+        {
+            if (auto failure = request.inspectDocument(*response)) return *failure;
+        }
+        return result;
+    };
 }
 
 Retrieve MakeCurlRetriever(bool fixture)

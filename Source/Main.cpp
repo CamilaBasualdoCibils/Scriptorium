@@ -7,6 +7,7 @@
 #include "Persistence/DatabaseService.h"
 #include "Server/SourceSettingsController.h"
 #include "Server/SearchController.h"
+#include "Server/InteractionController.h"
 #include "Providers/RoyalRoad/RoyalRoadSearch.h"
 #include "Providers/Reddit/RedditDiscovery.h"
 #include "Retrieval/Retriever.h"
@@ -161,7 +162,8 @@ int Run(int argc, char** argv)
                     return respond(drogon::HttpResponse::newHttpJsonResponse(entries));
                 }
                 if (sourceSettings.Handle(request, respond)) return;
-                if (path == "/api/v1/search") return search.Handle(request, respond);
+                if (HandleInteraction(request, respond)) return;
+                if (path == "/api/v1/search" || path.starts_with("/api/v1/search/")) return search.Handle(request, respond);
                 if (path == "/api/v1/settings/inference") return inferenceSettings.Handle(request, respond);
                 if (path != "/api/v1/health")
                     return respond(Error(drogon::k404NotFound, true));

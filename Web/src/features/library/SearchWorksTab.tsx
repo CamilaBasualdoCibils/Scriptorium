@@ -2,7 +2,8 @@ import { Alert, Button, Group, Loader, MultiSelect, ScrollArea, Stack, Text, Tex
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { requestError } from '../../api/request';
-import { searchWorks } from '../../api/search';
+import { searchWorks, pollSearch, cancelSearch } from '../../api/search';
+import InteractionList from '../interactions/InteractionList';
 import type { SearchResponse, SearchResultGroup } from '../../api/search';
 import { listSources } from '../../api/sources';
 import type { SourceInstance } from '../../api/sources';
@@ -23,6 +24,8 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
   const [preview, setPreview] = useState<SearchResultGroup>();
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const request = useRef<AbortController | null>(null);
+  const pendingId = useRef<string | undefined>(undefined);
+  const [operationId, setOperationId] = useState<string>();
   const eligible = sources?.filter((source) => source.searchAvailability === 'available') ?? [];
   const authorSupported = eligible.some((source) =>
     source.providerType === 'reddit' && (!sourceIds.length || sourceIds.includes(source.id)));
@@ -44,6 +47,32 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
 
   useEffect(() => () => request.current?.abort(), []);
 
+  useEffect(() => {
+    if (!active || request.current) return;
+    const id = sessionStorage.getItem('scriptorium-active-search');
+    if (!id) return;
+    const controller = new AbortController();
+    request.current = controller;
+    pendingId.current = id;
+    setOperationId(id);
+    setLoading(true);
+    void (async () => {
+      try {
+        while (!controller.signal.aborted) {
+          const next = await pollSearch(id, controller.signal);
+          if (controller.signal.aborted) break;
+          setResponse(next);
+          if (next.complete) { pendingId.current = undefined; break; }
+          await new Promise(resolve => window.setTimeout(resolve, 500));
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) { sessionStorage.removeItem('scriptorium-active-search'); setError(requestError(failure)); }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
+  }, [active]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!eligible.length) return;
@@ -63,6 +92,10 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
 
   async function runSearch(title: string, author: string, sources: string[], page: number) {
     request.current?.abort();
+    if (pendingId.current) void cancelSearch(pendingId.current).catch(() => {});
+    pendingId.current = undefined;
+    sessionStorage.removeItem('scriptorium-active-search');
+    setOperationId(undefined);
     const controller = new AbortController();
     request.current = controller;
     setSubmitted({ title, author, sources, page });
@@ -71,7 +104,20 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
     setError('');
     setSelections({});
     try {
-      const next = await searchWorks(title, author, sources, page, controller.signal);
+      let next = await searchWorks(title, author, sources, page, controller.signal);
+      if (next.operationId) {
+        const id = next.operationId;
+        pendingId.current = id;
+        sessionStorage.setItem('scriptorium-active-search', id);
+        setOperationId(id);
+        while (!controller.signal.aborted && !next.complete) {
+          await new Promise(resolve => window.setTimeout(resolve, 500));
+          if (controller.signal.aborted) break;
+          next = await pollSearch(id, controller.signal);
+          if (!controller.signal.aborted) setResponse(next);
+        }
+        if (next.complete) pendingId.current = undefined;
+      }
       if (!controller.signal.aborted) setResponse(next);
     } catch (failure) {
       if (!controller.signal.aborted) setError(requestError(failure));
@@ -124,15 +170,16 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
           </Alert>}
           {loading && <Loader size="sm" aria-label="Searching sources" />}
           {error && <Alert color="red" role="alert">{error}</Alert>}
+          {operationId && <InteractionList operationId={operationId} />}
           {response?.sourceStatuses.map((status) => {
-            if (status.status === 'success' || status.status === 'empty') return null;
-            const reason = status.errorCode === 'verification_required' ? 'Verification required'
+            if (status.status === 'success' || status.status === 'empty' || (loading && status.status === 'available')) return null;
+            const reason = status.status === 'awaiting_user_interaction' ? 'Awaiting human verification' : status.errorCode === 'verification_required' ? 'Verification required'
               : status.errorCode === 'javascript_required' ? 'JavaScript required' : null;
             return <Alert key={status.sourceInstanceId} color="yellow" title={reason ? `${status.sourceName}: ${reason}` : status.sourceName}>
               {status.message ?? 'This source could not run the search.'}
             </Alert>;
           })}
-          {response?.results.length === 0 && response.sourceStatuses.some(({ status }) => status === 'empty' || status === 'success') &&
+          {!loading && response?.results.length === 0 && response.sourceStatuses.some(({ status }) => status === 'empty' || status === 'success') &&
             <Text c="dimmed" role="status">No matching publications.</Text>}
           {response?.message && <Text c="dimmed" role="status">{response.message}</Text>}
           {response && <SearchResults results={response.results} onSelect={setPreview} />}

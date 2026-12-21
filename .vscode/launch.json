@@ -33,6 +33,12 @@
         "--config",
         "${workspaceFolder}/Development/config.toml"
       ],
+      "environment": [
+        {
+          "name": "SCRIPTORIUM_ROYALROAD_APPROVED",
+          "value": "1"
+        }
+      ],
       "cwd": "${workspaceFolder}",
       "stopAtEntry": false,
       "externalConsole": false,

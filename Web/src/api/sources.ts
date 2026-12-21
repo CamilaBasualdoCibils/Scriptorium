@@ -22,7 +22,8 @@ export interface SourceSettings {
   searchable: boolean;
   retriever: string;
   accessMethod: string;
-  configuration: { subreddit?: string; flair?: string };
+  configuration: { subreddit?: string; flair?: string; devvitEndpoint?: string; devvitToken?: string };
+  devvitTokenConfigured?: boolean;
 }
 
 export interface SourceInstance extends SourceSettings {

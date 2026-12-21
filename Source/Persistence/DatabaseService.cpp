@@ -3,6 +3,7 @@
 #include "Migrations/InferenceProviders.h"
 #include "Migrations/InferenceTasks.h"
 #include "Migrations/SourceRetrievers.h"
+#include "Migrations/RedditDevvit.h"
 
 #include <spdlog/spdlog.h>
 
@@ -27,7 +28,7 @@ constexpr std::string_view MigrationTable =
     "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)";
 
 const std::array InitialMigrations{
-    Migration{1, {}}, SourceInstancesMigration, InferenceProvidersMigration, InferenceTasksMigration, SourceRetrieversMigration
+    Migration{1, {}}, SourceInstancesMigration, InferenceProvidersMigration, InferenceTasksMigration, SourceRetrieversMigration, RedditDevvitMigration
 };
 
 std::string ConnectionInfo(const std::filesystem::path& path)

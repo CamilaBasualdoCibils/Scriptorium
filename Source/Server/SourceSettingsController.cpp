@@ -42,13 +42,14 @@ Json::Value Providers()
         provider["requiresLlmParser"] = descriptor.requiresLlmParser;
         provider["implemented"] = descriptor.implemented;
         provider["searchImplemented"] = descriptor.searchImplemented;
-        for (const auto* mode : {"public_web", "official_api"})
+        for (const auto* mode : {"public_web", "offline", "official_api", "devvit"})
         {
+            if (descriptor.type == "reddit" && std::string_view(mode) == "public_web") continue;
             const auto requirements = descriptor.Requirements(mode);
             if (!requirements) continue;
             Json::Value compatible(Json::arrayValue);
             for (const auto& retriever : Retrievers())
-                if (retriever.Supports(*requirements)) compatible.append(std::string(retriever.id));
+                if (retriever.Supports(*requirements) && (std::string_view(mode) != "devvit" || retriever.id == "curl")) compatible.append(std::string(retriever.id));
             provider["compatibleRetrievers"][mode] = std::move(compatible);
         }
         providers.append(std::move(provider));
@@ -73,6 +74,8 @@ Json::Value Serialize(const SourceInstance& source)
     {
         body["configuration"]["subreddit"] = settings.subreddit;
         body["configuration"]["flair"] = settings.flair;
+        body["configuration"]["devvitEndpoint"] = settings.devvit.endpoint;
+        body["devvitTokenConfigured"] = !settings.devvit.token.empty();
     }
     body["parserProfileId"] = source.parserProfileId ? Json::Value(*source.parserProfileId) : Json::Value{};
     body["acquisitionReady"] = false;
@@ -114,10 +117,11 @@ SourceSettings ParseSettings(const HttpRequestPtr& request)
         }
     for (const auto& key : configuration.getMemberNames())
     {
-        if (settings.providerType != "reddit" || (key != "subreddit" && key != "flair") ||
+        if (settings.providerType != "reddit" || (key != "subreddit" && key != "flair" && key != "devvitEndpoint" && key != "devvitToken") ||
             !configuration[key].isString())
             throw std::invalid_argument("Invalid provider configuration field.");
-        auto& field = key == "subreddit" ? settings.subreddit : settings.flair;
+        auto& field = key == "subreddit" ? settings.subreddit : key == "flair" ? settings.flair :
+            key == "devvitEndpoint" ? settings.devvit.endpoint : settings.devvit.token;
         field = configuration[key].asString();
     }
     ValidateSourceSettings(settings);
@@ -184,8 +188,28 @@ bool SourceSettingsController::Handle(const drogon::HttpRequestPtr& request,
         if (descriptors) respond(JsonResponse(Providers(), k200OK));
         else if (collection && method == Get) repository_.List(std::move(complete));
         else if (method == Get) repository_.Get(id, std::move(complete));
-        else if (method == Post) repository_.Create(ParseSettings(request), std::move(complete));
-        else if (method == Put) repository_.Update(id, ParseSettings(request), std::move(complete));
+        else if (method == Post)
+        {
+            const auto settings = ParseSettings(request);
+            if (settings.accessMethod == "devvit" && settings.devvit.token.empty())
+                throw std::invalid_argument("Enter the managed Devvit token.");
+            repository_.Create(settings, std::move(complete));
+        }
+        else if (method == Put)
+        {
+            auto settings = ParseSettings(request);
+            if (settings.accessMethod == "devvit" && settings.devvit.token.empty())
+            {
+                repository_.Get(id, [repository = repository_, id, settings = std::move(settings), complete, respond](auto rows) {
+                    if (!rows || rows->empty()) return complete(std::move(rows));
+                    const auto& previous = rows->front().settings.devvit;
+                    if (previous.endpoint != settings.devvit.endpoint || previous.token.empty())
+                        return respond(Error(k400BadRequest, "Enter a managed Devvit token for the selected endpoint."));
+                    repository.Update(id, settings, complete);
+                });
+            }
+            else repository_.Update(id, settings, std::move(complete));
+        }
         else repository_.Delete(id, std::move(complete));
     }
     catch (const std::invalid_argument& error)

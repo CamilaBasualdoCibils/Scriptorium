@@ -199,7 +199,7 @@ CefRefPtr<CefResponseFilter> ChromiumClient::GetResourceResponseFilter(CefRefPtr
                 self->PublishDocument(self->document_);
             }
             const auto decision = self->profile_ / "document-approved";
-            while (std::chrono::steady_clock::now() < self->request_.deadline)
+            while (std::chrono::steady_clock::now() < self->InteractionDeadline())
             {
                 std::error_code error;
                 if (std::filesystem::remove(decision, error)) return true;
@@ -288,6 +288,57 @@ void ChromiumClient::OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame
     CaptureWhenReady(browser, readiness_.Generation());
 }
 
+std::optional<Scriptorium::RetrieverError> ChromiumClient::InspectSnapshot(const std::string& markup)
+{
+    if (!inspect_) return {};
+    std::lock_guard serial(snapshotMutex_);
+    Json::Value snapshot;
+    {
+        std::lock_guard lock(responseMutex_);
+        snapshot = Scriptorium::EncodeResult(document_);
+    }
+    snapshot["renderedHtml"] = markup;
+    const auto staged = profile_ / "snapshot-staged";
+    const auto inbound = profile_ / "snapshot";
+    const auto decision = profile_ / "snapshot-decision";
+    const Scriptorium::RetrieverError failure{Scriptorium::RetrievalCode::InvalidResponse, "Browser snapshot classification failed."};
+    {
+        std::ofstream output(staged, std::ios::binary);
+        if (!(output << Json::writeString(Json::StreamWriterBuilder{}, snapshot))) return failure;
+    }
+    std::error_code error;
+    std::filesystem::rename(staged, inbound, error);
+    if (error) return failure;
+    while (std::chrono::steady_clock::now() < InteractionDeadline())
+    {
+        if (std::ifstream input(decision, std::ios::binary); input)
+        {
+            Json::Value message;
+            const bool parsed = Json::Reader().parse(input, message, false);
+            input.close();
+            std::filesystem::remove(decision, error);
+            if (!parsed || error) return failure;
+            if (message.isNull()) return {};
+            if (message["waiting"] == true)
+            {
+                // A pending classification is not a terminal failure. A
+                // deferred snapshot continues until the provider clears it.
+                return Scriptorium::RetrieverError{Scriptorium::RetrievalCode::VerificationRequired,
+                    "Human interaction pending."};
+            }
+            try
+            {
+                auto result = Scriptorium::DecodeResult(message);
+                if (auto* denied = std::get_if<Scriptorium::RetrieverError>(&result)) return *denied;
+            }
+            catch (const std::exception&) {}
+            return failure;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return Scriptorium::RetrieverError{Scriptorium::RetrievalCode::Timeout, "Browser snapshot classification timed out."};
+}
+
 void ChromiumClient::CaptureWhenReady(CefRefPtr<CefBrowser> browser, std::uint64_t generation)
 {
     if (generation != readiness_.Generation()) return;
@@ -302,22 +353,38 @@ void ChromiumClient::CaptureWhenReady(CefRefPtr<CefBrowser> browser, std::uint64
             CefPostTask(TID_FILE_USER_VISIBLE, base::BindOnce(
                 [](CefRefPtr<ChromiumClient> client, CefRefPtr<CefBrowser> page,
                     std::uint64_t generation, std::string markup) {
+                    auto classification = client->InspectSnapshot(markup);
                     auto matched = MatchSelectors(markup, client->selectors_);
                     CefPostTask(TID_UI, base::BindOnce(&ChromiumClient::ObserveMarkup,
-                        client, page, generation, std::move(markup), std::move(matched)));
+                        client, page, generation, std::move(markup), std::move(matched), std::move(classification)));
                 }, owner, current, document, html.ToString()));
         }, CefRefPtr<ChromiumClient>(this), browser, generation)));
 }
 
 void ChromiumClient::ObserveMarkup(CefRefPtr<CefBrowser> browser, std::uint64_t generation,
-    std::string markup, std::unordered_set<std::string> matched)
+    std::string markup, std::unordered_set<std::string> matched,
+    std::optional<Scriptorium::RetrieverError> classification)
 {
     if (generation != readiness_.Generation()) return;
     const auto revision = resourceRevision_.load();
     const bool networkBusy = pending_.load() || observedRevision_ != revision;
     observedRevision_ = revision;
-    if (!readiness_.Observe(generation, markup, networkBusy, Scriptorium::PageReadinessTracker::Clock::now(),
-        [&](std::string_view selector) { return matched.contains(std::string(selector)); }))
+    const auto matches = [&](std::string_view selector) { return matched.contains(std::string(selector)); };
+    if (classification && classification->code == Scriptorium::RetrievalCode::VerificationRequired &&
+        std::filesystem::exists(profile_ / "interactive") && classification->message == "Human interaction pending.")
+    {
+        CefPostDelayedTask(TID_UI, base::BindOnce(&ChromiumClient::CaptureWhenReady,
+            CefRefPtr<ChromiumClient>(this), browser, generation), 150);
+        return;
+    }
+    if (classification)
+    {
+        std::cout << Json::writeString(Json::StreamWriterBuilder{}, Scriptorium::EncodeResult(*classification)) << std::flush;
+        succeeded_ = static_cast<bool>(std::cout);
+        browser->GetHost()->CloseBrowser(true);
+        return;
+    }
+    if (!readiness_.Observe(generation, markup, networkBusy, Scriptorium::PageReadinessTracker::Clock::now(), matches))
     {
         CefPostDelayedTask(TID_UI, base::BindOnce(&ChromiumClient::CaptureWhenReady,
             CefRefPtr<ChromiumClient>(this), browser, generation), 100);
@@ -334,7 +401,108 @@ void ChromiumClient::ObserveMarkup(CefRefPtr<CefBrowser> browser, std::uint64_t 
     browser->GetHost()->CloseBrowser(true);
 }
 
+std::chrono::steady_clock::time_point ChromiumClient::InteractionDeadline() const
+{
+    std::int64_t ticks{};
+    if (std::ifstream input(profile_ / "interaction-deadline"); input >> ticks)
+        return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(ticks));
+    return request_.deadline;
+}
+
+void ChromiumClient::OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList&,
+    const void* buffer, int width, int height)
+{
+    if (type != PET_VIEW || width != 800 || height != 600 || !std::filesystem::exists(profile_ / "interactive")) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - lastFrame_ < std::chrono::milliseconds(150)) return;
+    lastFrame_ = now;
+    // BMP is a bounded, lossless snapshot of actual CEF offscreen pixels.
+    const auto staged = profile_ / "frame-staged";
+    std::ofstream output(staged, std::ios::binary);
+    const auto write32 = [&](std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) output.put(static_cast<char>(value >> shift));
+    };
+    output.put('B'); output.put('M'); write32(54 + width * height * 4); write32(0); write32(54);
+    write32(40); write32(width); write32(static_cast<std::uint32_t>(-height));
+    output.put(1); output.put(0); output.put(32); output.put(0);
+    write32(0); write32(width * height * 4);
+    write32(0); write32(0); write32(0); write32(0);
+    output.write(static_cast<const char*>(buffer), width * height * 4);
+    output.close();
+    std::error_code ignored;
+    std::filesystem::rename(staged, profile_ / "frame.bmp", ignored);
+}
+
+void ChromiumClient::OnAfterCreated(CefRefPtr<CefBrowser> browser)
+{
+    if (std::filesystem::exists(profile_ / "interaction-enabled")) PollInput(browser);
+}
+
+void ChromiumClient::PollInput(CefRefPtr<CefBrowser> browser)
+{
+    if (closing_) return;
+    if (std::filesystem::exists(profile_ / "interactive"))
+    {
+        const auto path = profile_ / "input-event";
+        if (std::ifstream file(path); file)
+        {
+            Json::Value event;
+            const bool parsed = Json::Reader().parse(file, event, false);
+            file.close();
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+            auto host = browser->GetHost();
+            if (parsed)
+            {
+                host->SetFocus(true);
+                const auto kind = event["kind"].asString();
+                if (kind == "click" || kind == "scroll")
+                {
+                    CefMouseEvent mouse;
+                    mouse.x = event["x"].asInt();
+                    mouse.y = event["y"].asInt();
+                    if (kind == "click")
+                    {
+                        host->SendMouseClickEvent(mouse, MBT_LEFT, false, 1);
+                        host->SendMouseClickEvent(mouse, MBT_LEFT, true, 1);
+                    }
+                    else host->SendMouseWheelEvent(mouse, 0, event["delta"].asInt());
+                }
+                else if (kind == "key")
+                {
+                    const auto key = event["key"].asString();
+                    if (key.size() == 1 && static_cast<unsigned char>(key[0]) < 128)
+                    {
+                        CefKeyEvent input;
+                        input.type = KEYEVENT_CHAR;
+                        input.character = key[0];
+                        input.windows_key_code = key[0];
+                        host->SendKeyEvent(input);
+                    }
+                    else
+                    {
+                        const int code = key == "Enter" ? 13 : key == "Backspace" ? 8 : key == "Tab" ? 9 : 0;
+                        if (code)
+                        {
+                            CefKeyEvent input;
+                            input.type = KEYEVENT_RAWKEYDOWN;
+                            input.windows_key_code = code;
+                            host->SendKeyEvent(input);
+                            input.type = KEYEVENT_KEYUP;
+                            host->SendKeyEvent(input);
+                        }
+                    }
+                }
+            }
+        }
+        browser->GetHost()->Invalidate(PET_VIEW);
+    }
+    CefPostDelayedTask(TID_UI, base::BindOnce(&ChromiumClient::PollInput,
+        CefRefPtr<ChromiumClient>(this), browser), 100);
+}
+
 void ChromiumClient::OnBeforeClose(CefRefPtr<CefBrowser>)
 {
+    closing_ = true;
     CefQuitMessageLoop();
 }

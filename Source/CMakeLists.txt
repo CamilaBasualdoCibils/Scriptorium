@@ -19,6 +19,7 @@ target_link_libraries(scriptorium_storage
 
 add_library(scriptorium_discovery STATIC
     Discovery/Search.cpp
+    Interactions/HumanInteractionManager.cpp
     Retrieval/Retriever.cpp
     Retrieval/Chromium/ChromiumRetriever.cpp
     Retrieval/CurlRetriever.cpp
@@ -27,6 +28,7 @@ add_library(scriptorium_discovery STATIC
     Inference/Analysis.cpp
     Inference/OllamaSearch.cpp
     Providers/Reddit/RedditTransport.cpp
+    Providers/Reddit/RedditDevvitClient.cpp
     Providers/Reddit/RedditWebParser.cpp
     Providers/Reddit/RedditStory.cpp
     Providers/Reddit/RedditSearch.cpp
@@ -35,7 +37,7 @@ add_library(scriptorium_discovery STATIC
     Providers/RoyalRoad/RoyalRoadSourceProvider.cpp
 )
 target_include_directories(scriptorium_discovery PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(scriptorium_discovery PUBLIC Drogon::Drogon spdlog::spdlog PRIVATE LibXml2::LibXml2 CURL::libcurl)
+target_link_libraries(scriptorium_discovery PUBLIC Drogon::Drogon spdlog::spdlog PRIVATE LibXml2::LibXml2 CURL::libcurl OpenSSL::Crypto)
 
 if(TARGET scriptorium_chromium)
     add_dependencies(scriptorium_discovery scriptorium_chromium)
@@ -46,7 +48,7 @@ if(TARGET scriptorium_chromium)
 endif()
 
 add_executable(scriptorium Main.cpp Server/SourceSettingsController.cpp Settings/SourceSettingsService.cpp
-    Server/InferenceSettingsController.cpp Settings/InferenceProviderSettings.cpp Server/SearchController.cpp)
+    Server/InferenceSettingsController.cpp Settings/InferenceProviderSettings.cpp Server/SearchController.cpp Server/InteractionController.cpp)
 target_link_libraries(scriptorium PRIVATE scriptorium_storage scriptorium_discovery)
 set_target_properties(scriptorium PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

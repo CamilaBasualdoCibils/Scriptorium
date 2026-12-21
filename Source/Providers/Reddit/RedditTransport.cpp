@@ -1,5 +1,6 @@
 #include "RedditSearch.h"
 #include "RedditReadiness.h"
+#include "RedditDevvitClient.h"
 
 
 #include <drogon/HttpClient.h>
@@ -61,7 +62,9 @@ std::vector<RedditPost> ParseRedditListing(const Json::Value& response)
 
 RedditTransport MakeRedditTransport()
 {
-    return [](const SearchRequest& search, AnalysisDeadline deadline, std::stop_token stop) mutable {
+    return [](const SearchRequest& search, AnalysisDeadline deadline, std::stop_token stop) -> RedditSearchCandidates {
+        if (search.accessMethod == "offline") throw RetrieverFailure({RetrievalCode::Unavailable, "Reddit is offline."});
+        if (search.accessMethod == "devvit") return SearchDevvit(search, deadline, stop);
         if (!RedditAccessConfigured(search.accessMethod)) throw std::runtime_error("Reddit Official API credentials are not configured.");
         if (!Word(search.subreddit, 21) || (!search.author.empty() && !Word(search.author, 32)))
             throw std::runtime_error("Invalid subreddit or Reddit author.");
@@ -97,18 +100,10 @@ RedditTransport MakeRedditTransport()
             if (api)
                 throw RetrieverFailure({RetrievalCode::UnsupportedCapability, "Use an HTTP retriever for the Reddit Official API."});
             request.readiness = RedditSearchReadiness();
-            request.inspectDocument = [](const RetrieverResponse& response) -> std::optional<RetrieverError> {
-                try { (void)ParseRedditWeb(response.body); }
-                catch (const RetrieverFailure& failure)
-                {
-                    auto error = failure.Error();
-                    error.status = response.status;
-                    return error;
-                }
-                catch (const std::runtime_error&) {}
-                return std::nullopt;
-            };
+            request.interactionScope = search.interactionScope;
+            request.onHumanWait = search.onHumanWait;
         }
+        if (!api) request.inspectDocument = ClassifyRedditDocument;
         if (!search.retrieve) throw std::runtime_error("Selected retriever unavailable.");
         const auto result = search.retrieve(request);
         if (const auto* error = std::get_if<RetrieverError>(&result)) throw RetrieverFailure(*error);

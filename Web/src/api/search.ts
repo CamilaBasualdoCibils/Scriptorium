@@ -1,4 +1,5 @@
 import { request } from './request';
+import { ownerHeaders } from './interactions';
 
 export interface PublicationMetrics {
   reportedPages?: { count: number; unit: string };
@@ -34,11 +35,13 @@ export interface SearchResultGroup {
 export interface SearchResponse {
   results: SearchResultGroup[];
   nextPage?: number;
+  operationId?: string;
+  complete?: boolean;
   message?: string;
   sourceStatuses: {
     sourceInstanceId: string;
     sourceName: string;
-    status: 'available' | 'success' | 'empty' | 'failed' | 'partial' | 'blocked' | 'ineligible' | 'not_implemented' | 'disabled';
+    status: 'awaiting_user_interaction' | 'available' | 'success' | 'empty' | 'failed' | 'partial' | 'blocked' | 'ineligible' | 'not_implemented' | 'disabled';
     message?: string;
     errorCode?: string;
   }[];
@@ -47,8 +50,16 @@ export interface SearchResponse {
 export function searchWorks(query: string, author: string, sources: string[], page: number, signal: AbortSignal) {
   return request<SearchResponse>('/api/v1/search', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...ownerHeaders(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, author, sort: 'relevance', limit: 40, page, sourceInstanceIds: sources.length ? sources : undefined }),
     signal,
   });
+}
+
+export function pollSearch(id: string, signal: AbortSignal) {
+  return request<SearchResponse>(`/api/v1/search/${id}`, { headers: ownerHeaders(), signal });
+}
+
+export function cancelSearch(id: string) {
+  return request<SearchResponse>(`/api/v1/search/${id}`, { method: 'DELETE', headers: ownerHeaders() });
 }

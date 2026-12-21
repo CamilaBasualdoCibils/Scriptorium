@@ -28,7 +28,8 @@ inline std::optional<std::string> SelectorXPath(std::string_view selector)
 
 inline Json::Value EncodePageReadiness(const PageReadinessPolicy& policy)
 {
-    Json::Value result(Json::arrayValue);
+    Json::Value result(Json::objectValue);
+    result["groups"] = Json::Value(Json::arrayValue);
     for (const auto& group : policy.groups)
     {
         Json::Value entry;
@@ -42,16 +43,16 @@ inline Json::Value EncodePageReadiness(const PageReadinessPolicy& policy)
             rule["after"] = static_cast<int>(condition.after);
             entry["conditions"].append(std::move(rule));
         }
-        result.append(std::move(entry));
+        result["groups"].append(std::move(entry));
     }
     return result;
 }
 
 inline std::optional<PageReadinessPolicy> DecodePageReadiness(const Json::Value& value)
 {
-    if (!value.isArray() || value.size() > 8) return std::nullopt;
+    if (!value.isObject() || !value["groups"].isArray() || value["groups"].size() > 8) return std::nullopt;
     PageReadinessPolicy result;
-    for (const auto& entry : value)
+    for (const auto& entry : value["groups"])
     {
         if (!entry.isObject() || !entry["any"].isBool() || !entry["conditions"].isArray() ||
             entry["conditions"].empty() || entry["conditions"].size() > 12) return std::nullopt;

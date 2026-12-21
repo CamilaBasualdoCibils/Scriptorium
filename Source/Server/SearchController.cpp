@@ -3,6 +3,8 @@
 #include <charconv>
 #include <algorithm>
 #include <stdexcept>
+#include <mutex>
+#include "Interactions/HumanInteractionManager.h"
 #include <trantor/net/EventLoop.h>
 
 namespace Scriptorium {
@@ -43,7 +45,27 @@ SearchRequest Parse(const Json::Value& json)
     };
     SearchRequest request;
     request.query = criterion("query", 300);
-    request.author = criterion("author", 32);
+    request.author = criterion("author", 35);
+    if (request.author.starts_with("/u/") || request.author.starts_with("/U/")) request.author.erase(0, 3);
+    else if (request.author.starts_with("u/") || request.author.starts_with("U/")) request.author.erase(0, 2);
+    if (request.author.size() > 32 || std::ranges::any_of(request.author, [](unsigned char c) {
+        return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-');
+    })) throw std::invalid_argument("Invalid Reddit author.");
+    if (json.isMember("matchMode"))
+    {
+        if (json["matchMode"] != "auto" && json["matchMode"] != "exact" && json["matchMode"] != "loose")
+            throw std::invalid_argument("Search match mode must be auto, exact or loose.");
+        request.matchMode = json["matchMode"].asString();
+    }
+    for (const auto* key : {"publishedAfter", "publishedBefore"})
+        if (json.isMember(key))
+        {
+            if (!json[key].isInt64() || json[key].asInt64() < 0 || json[key].asInt64() > 4102444800LL)
+                throw std::invalid_argument("Publication dates must be UTC seconds.");
+            (std::string_view(key) == "publishedAfter" ? request.publishedAfter : request.publishedBefore) = json[key].asInt64();
+        }
+    if (request.publishedAfter && request.publishedBefore && *request.publishedAfter > *request.publishedBefore)
+        throw std::invalid_argument("Invalid publication date range.");
     if (request.query.empty() && request.author.empty()) throw std::invalid_argument("Enter a title or author.");
     if (json.isMember("sort") && json["sort"] != Json::Value("relevance"))
         throw std::invalid_argument("Search supports relevance order.");
@@ -174,6 +196,23 @@ Json::Value Serialize(const SearchResponse& response)
     return body;
 }
 
+struct Operation {
+    std::string owner;
+    Json::Value result;
+    bool complete{};
+    std::stop_source cancellation;
+    std::chrono::steady_clock::time_point created{std::chrono::steady_clock::now()};
+};
+std::mutex operationMutex;
+std::unordered_map<std::string, std::shared_ptr<Operation>> operations;
+
+void UpdateOperation(const std::shared_ptr<Operation>& operation, const SearchResponse& response, bool complete)
+{
+    std::lock_guard lock(operationMutex);
+    operation->result = Serialize(response);
+    operation->complete = complete;
+}
+
 } // namespace
 
 SearchController::SearchController(drogon::orm::DbClient& client, ProviderSearchOperations providers)
@@ -183,12 +222,89 @@ SearchController::SearchController(drogon::orm::DbClient& client, ProviderSearch
 
 void SearchController::Handle(const HttpRequestPtr& request, const AdviceCallback& respond) const
 {
+    const auto owner = request->getHeader("x-scriptorium-interaction-owner");
+    const bool local = request->getPeerAddr().isLoopbackIp() && HumanInteractionManager::ValidOwner(owner);
+    constexpr std::string_view prefix = "/api/v1/search/";
+    if (request->path().starts_with(prefix))
+    {
+        if (!local) return Error(respond, k403Forbidden, "Local session required.");
+        const auto id = request->path().substr(prefix.size());
+        std::lock_guard lock(operationMutex);
+        const auto found = operations.find(id);
+        if (found == operations.end() || found->second->owner != owner)
+            return Error(respond, k404NotFound, "Search operation not found.");
+        auto& op = *found->second;
+        if (request->method() == Delete) op.cancellation.request_stop();
+        else if (request->method() != Get) return Error(respond, k405MethodNotAllowed, "Method not allowed.");
+        auto body = op.result;
+        if (!body.isObject()) { body["results"] = Json::Value(Json::arrayValue); body["sourceStatuses"] = Json::Value(Json::arrayValue); }
+        if (!op.complete)
+            for (const auto& interaction : HumanInteractionManager::Instance().List(owner))
+                if (interaction.scope.operation == id && HumanInteractionManager::Active(interaction.state))
+                    for (auto& status : body["sourceStatuses"])
+                        if (std::ranges::find(interaction.scope.sourceIds, status["sourceInstanceId"].asString()) !=
+                            interaction.scope.sourceIds.end() && status["status"] == "available")
+                        {
+                            status["status"] = "awaiting_user_interaction";
+                            status["errorCode"] = "verification_required";
+                            status["message"] = "Awaiting human verification in the retained browser.";
+                        }
+        body["operationId"] = id;
+        body["complete"] = op.complete;
+        Send(respond, body, k200OK);
+        return;
+    }
     if (request->method() != Post) return Error(respond, k405MethodNotAllowed, "Method not allowed.");
     try
     {
         const auto json = request->getJsonObject();
         if (!json) throw std::invalid_argument("Expected a JSON search request.");
         auto search = Parse(*json);
+        if (local)
+        {
+            const auto id = HumanInteractionManager::NewId();
+            auto operation = std::make_shared<Operation>();
+            operation->owner = owner;
+            {
+                std::lock_guard lock(operationMutex);
+                const auto now = std::chrono::steady_clock::now();
+                std::erase_if(operations, [&](const auto& item) {
+                    return item.second->complete && now - item.second->created > std::chrono::minutes(10);
+                });
+                if (operations.size() >= 32) return Error(respond, k429TooManyRequests, "Search operation limit reached.");
+                operations.emplace(id, operation);
+            }
+            search.interactionScope = InteractionScope{owner, id, {}};
+            search.cancellation = operation->cancellation.get_token();
+            search.progress = [operation](const SearchResponse& response) { UpdateOperation(operation, response, false); };
+            sources_.List([search = std::move(search), operation, id, respond, providers = providers_](auto rows) {
+                if (!rows)
+                {
+                    std::lock_guard lock(operationMutex);
+                    operations.erase(id);
+                    return Error(respond, k500InternalServerError, "Could not read source settings.");
+                }
+                try
+                {
+                    auto selected = ResolveSearchSources(search, *rows);
+                    Json::Value response;
+                    response["operationId"] = id;
+                    response["complete"] = false;
+                    Send(respond, response, k202Accepted);
+                    RunSearch(search, std::move(selected), providers, [operation](SearchResponse result) {
+                        UpdateOperation(operation, result, true);
+                    });
+                }
+                catch (const std::invalid_argument& error)
+                {
+                    std::lock_guard lock(operationMutex);
+                    operations.erase(id);
+                    Error(respond, k400BadRequest, error.what());
+                }
+            });
+            return;
+        }
+
         const auto watch = SearchDisconnectWatch::Start(request->getConnectionPtr());
         search.cancellation = watch->Token();
         sources_.List([search = std::move(search), watch, respond, providers = providers_](std::optional<SourceSettingsRepository::Rows> rows) {
