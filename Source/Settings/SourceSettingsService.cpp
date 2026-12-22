@@ -27,27 +27,6 @@ void ValidateText(const std::string& value, std::size_t limit, const char* messa
         throw std::invalid_argument(message);
 }
 
-void ValidateRedditSettings(SourceSettings& settings)
-{
-    Trim(settings.subreddit);
-    Trim(settings.flair);
-    const bool specifiedSubreddit = !settings.subreddit.empty();
-    if (settings.subreddit.starts_with("/r/")) settings.subreddit.erase(0, 3);
-    else if (settings.subreddit.starts_with("r/")) settings.subreddit.erase(0, 2);
-
-    const auto validCharacter = [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-               (c >= '0' && c <= '9') || c == '_';
-    };
-    if (specifiedSubreddit &&
-        (settings.subreddit.size() < 3 || settings.subreddit.size() > 21 ||
-         !std::ranges::all_of(settings.subreddit, validCharacter)))
-        throw std::invalid_argument("Enter a single subreddit name (3–21 letters, digits or underscores).");
-    if (settings.searchable && settings.subreddit.empty())
-        throw std::invalid_argument("Reddit search inclusion requires a subreddit.");
-    ValidateText(settings.flair, 200, "Story flair must be at most 200 UTF-8 bytes with no control characters.");
-}
-
 } // namespace
 
 void ValidateSourceSettings(SourceSettings& settings)
@@ -83,12 +62,7 @@ void ValidateSourceSettings(SourceSettings& settings)
     if (settings.name.empty()) throw std::invalid_argument("Source name is required.");
     ValidateText(settings.name, 200, "Source name must be at most 200 UTF-8 bytes with no control characters.");
 
-    if (settings.searchable && provider->searchScope == SourceSearchScope::None)
-        throw std::invalid_argument("This provider does not support search inclusion.");
-    if (provider->searchScope == SourceSearchScope::Subreddit)
-        ValidateRedditSettings(settings);
-    else if (!settings.subreddit.empty() || !settings.flair.empty())
-        throw std::invalid_argument("This provider does not accept subreddit or flair settings.");
+
 }
 
 } // namespace Scriptorium

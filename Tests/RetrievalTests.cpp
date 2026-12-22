@@ -1,3 +1,4 @@
+#include "Providers/Reddit/RedditReadiness.h"
 #include "Retrieval/Retriever.h"
 #include "Retrieval/RobotsPolicyService.h"
 #include "Retrieval/RetrievalLogging.h"
@@ -6,8 +7,8 @@
 #include "Providers/SourceProviderRegistry.h"
 #include "Providers/Ao3/Ao3SourceProvider.h"
 #include "Retrieval/Chromium/ChromiumRetriever.hpp"
-#include "Providers/Reddit/RedditSearch.h"
-#include "Providers/Reddit/RedditStory.h"
+#include "Discovery/Reddit/RedditSearch.h"
+#include "RedditStoryTestSupport.h"
 #include "Providers/Reddit/RedditDevvitClient.h"
 #include "TestSupport.h"
 
@@ -960,7 +961,7 @@ void Run()
         response["content"] = R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"certain","evidence":[1]})";
         return response;
     };
-    const auto verified = VerifyRedditStory(search, publication, storyModel, {});
+    const auto verified = VerifyDiscoveredRedditStory(search, publication, storyModel, {});
     const auto& story = std::get<StoryVerification>(verified);
     Require(story.classification == StoryClassification::Story && story.narrativeBytes == narrative.size() &&
         story.evidence == std::vector<unsigned>{1} && calls == 2, "Actual publication evidence did not verify");
@@ -1008,11 +1009,11 @@ void Run()
         return analysis(messages, tools, schema, deadline);
     }, {});
     Require(devvitPage.hits.size() == 1 && !devvitPage.warning.empty() && devvitPage.hits[0].canonicalUrl.ends_with("/frontier/"), "Devvit metadata did not reach fake inference");
-    const auto devvitStory = VerifyRedditStory(devvit, devvitPage.hits[0], storyModel, {});
+    const auto devvitStory = VerifyDiscoveredRedditStory(devvit, devvitPage.hits[0], storyModel, {});
     Require(std::get<StoryVerification>(devvitStory).classification == StoryClassification::Story &&
         std::get<StoryVerification>(devvitStory).narrativeBytes == narrative.size() && companionCalls == 2, "Devvit publication evidence did not verify");
     devvit.retrieve = [](const RetrieverRequest&) -> RetrieverResult { return RetrieverError{RetrievalCode::RateLimited, "Fixture rate limit", 429}; };
-    Require(std::get<RetrieverError>(VerifyRedditStory(devvit, devvitPage.hits[0], storyModel, {})).code == RetrievalCode::RateLimited,
+    Require(std::get<RetrieverError>(VerifyDiscoveredRedditStory(devvit, devvitPage.hits[0], storyModel, {})).code == RetrievalCode::RateLimited,
         "Devvit typed rate limit was discarded");
     auto offline = devvit;
     offline.accessMethod = "offline";
@@ -1024,7 +1025,7 @@ void Run()
         R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"uncertain","evidence":[1]})",
         R"({"publicationId":"abc","classification":"story","workMatch":true,"confidence":"certain","evidence":[]})"})
     {
-        const auto classification = VerifyRedditStory(search, publication, [verdict](const auto&, const auto&, const auto&, auto) {
+        const auto classification = VerifyDiscoveredRedditStory(search, publication, [verdict](const auto&, const auto&, const auto&, auto) {
             Json::Value response;
             response["content"] = verdict;
             return response;
@@ -1035,7 +1036,7 @@ void Run()
     returned = "<html><shreddit-post id='t3_abc' author='ExampleAuthor' permalink='/r/HFY/comments/abc/' "
         "post-title='The Glass Frontier'><div slot='text-body'><p>Does anyone recommend this story?</p></div>"
         "</shreddit-post></html>";
-    const auto discussion = VerifyRedditStory(search, publication, [](const auto&, const auto&, const auto&, auto) {
+    const auto discussion = VerifyDiscoveredRedditStory(search, publication, [](const auto&, const auto&, const auto&, auto) {
         Json::Value response;
         response["content"] = R"({"publicationId":"abc","classification":"not_story","workMatch":true,"confidence":"certain","evidence":[]})";
         return response;
@@ -1043,14 +1044,14 @@ void Run()
     Require(std::get<StoryVerification>(discussion).classification == StoryClassification::NotStory &&
         std::get<StoryVerification>(discussion).narrativeBytes == 0, "Discussion was accepted as narrative");
     returned = "<html><title>The Glass Frontier</title><p>Recommendation only</p></html>";
-    Require(std::get<StoryVerification>(VerifyRedditStory(search, publication, storyModel, {})).classification ==
+    Require(std::get<StoryVerification>(VerifyDiscoveredRedditStory(search, publication, storyModel, {})).classification ==
         StoryClassification::Uncertain, "Title and surrounding discussion counted as post evidence");
     returned = "<html><title>Reddit</title><form hidden><input name='solution'><input name='js_challenge'>"
         "<input name='jsc_token'></form></html>";
-    Require(std::get<RetrieverError>(VerifyRedditStory(search, publication, storyModel, {})).code ==
+    Require(std::get<RetrieverError>(VerifyDiscoveredRedditStory(search, publication, storyModel, {})).code ==
         RetrievalCode::VerificationRequired, "Verification interstitial was interpreted as a story");
     returned = publicationHtml + returned;
-    Require(std::get<RetrieverError>(VerifyRedditStory(search, publication, storyModel, {})).code ==
+    Require(std::get<RetrieverError>(VerifyDiscoveredRedditStory(search, publication, storyModel, {})).code ==
         RetrievalCode::VerificationRequired, "Verification form mixed with post markup was accepted");
     search.accessMethod = "public_web";
     search.retrieve = [](const RetrieverRequest& outbound) -> RetrieverResult {

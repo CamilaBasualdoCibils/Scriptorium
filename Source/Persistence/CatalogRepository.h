@@ -21,7 +21,7 @@ public:
     explicit CatalogRepository(drogon::orm::DbClient& client) : client_(client) {}
     Json::Value List(const CatalogQuery& query) const;
     std::optional<Json::Value> Relationships(StoryID id) const;
-    Json::Value Import(const PublicationMetadata& metadata, const std::string& retrievedAt) const;
+    Json::Value Import(const PublicationMetadata& metadata, const std::string& retrievedAt, std::optional<std::string> providerId = {}) const;
     std::optional<Json::Value> AddToLibrary(StoryID id) const;
 
 private:

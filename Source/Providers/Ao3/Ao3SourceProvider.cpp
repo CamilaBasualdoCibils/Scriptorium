@@ -1,3 +1,4 @@
+#include "Catalog/ImportProvider.h"
 #include "Ao3SourceProvider.h"
 
 #include <libxml/HTMLparser.h>
@@ -457,6 +458,17 @@ PublicationMetadata Ao3SourceProvider::Analyze(const Ao3WorkReference& work, con
         }
         throw;
     }
+}
+
+ImportProvider MakeAo3ImportProvider(Retrieve fixture)
+{
+    auto provider = std::make_shared<Ao3SourceProvider>(std::move(fixture));
+    return {"ao3", "Archive of Our Own", [](auto host, const auto& url) {
+        if (host != "archiveofourown.org") return UrlMatch::None;
+        return DetectAo3Work(url) ? UrlMatch::Supported : UrlMatch::PlatformOnly;
+    }, [provider](const auto& url, const auto& retrieve, auto stop, const ImportAnalysisContext& context) {
+        return provider->Analyze(*DetectAo3Work(url), retrieve, stop, context.settings.retrieval);
+    }};
 }
 
 } // namespace Scriptorium

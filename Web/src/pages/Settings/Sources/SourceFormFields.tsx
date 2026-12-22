@@ -8,12 +8,14 @@ export default function SourceFormFields({ provider, settings, onChange }: {
 }) {
   return (
     <>
-      <TextInput label="Source name" required value={settings.name} maxLength={200}
+      <TextInput label="Provider name" required value={settings.name} maxLength={200}
         onChange={(event) => onChange({ name: event.currentTarget.value })} />
       <Switch label="Enabled" checked={settings.enabled}
         onChange={(event) => onChange({ enabled: event.currentTarget.checked })} />
-      <Switch label="Enable Search" checked={settings.searchable} disabled={!provider.supportsSearch}
-        onChange={(event) => onChange({ searchable: event.currentTarget.checked })} />
+      {provider.supportsUrlImport && <>
+        <Switch label="Enable direct imports" checked={settings.directImport ?? true}
+          onChange={event => onChange({ directImport: event.currentTarget.checked })} />
+      </>}
     </>
   );
 }

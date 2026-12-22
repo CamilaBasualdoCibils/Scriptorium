@@ -50,12 +50,19 @@ void ValidateInferenceProviderSettings(const Json::Value& settings)
     std::unordered_set<std::string> ids;
     for (const auto& provider : settings["providers"])
     {
-        if (!provider.isObject() || provider.size() != 9 || !IsText(provider["id"], 64) ||
+        if (!provider.isObject() || provider.size() != (provider.isMember("storyModel") ? 10u : 9u) || !IsText(provider["id"], 64) ||
             !provider["type"].isString() || !provider["enabled"].isBool())
             throw std::invalid_argument("Invalid provider fields.");
         const auto& tasks = provider["tasks"];
-        if (!tasks.isArray() || tasks.size() > 1 || (!tasks.empty() && tasks[0] != "searching"))
-            throw std::invalid_argument("Searching is the only available task permission.");
+        if (!tasks.isArray() || tasks.size() > 2)
+            throw std::invalid_argument("Invalid inference task permissions.");
+        std::unordered_set<std::string> permissions;
+        for (const auto& task : tasks)
+            if ((task != "searching" && task != "story_analysis") || !permissions.insert(task.asString()).second)
+                throw std::invalid_argument("Invalid inference task permissions.");
+        if (provider.isMember("storyModel") && (!provider["storyModel"].isString() ||
+            (!provider["storyModel"].asString().empty() && !IsText(provider["storyModel"], 150))))
+            throw std::invalid_argument("Invalid story analysis model.");
         const auto& model = provider["searchModel"];
         if (!model.isString() || (!model.asString().empty() && !IsText(model, 150)))
             throw std::invalid_argument("Invalid search model.");

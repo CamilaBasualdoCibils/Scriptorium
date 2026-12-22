@@ -10,8 +10,8 @@
 #include "Server/SearchController.h"
 #include "Server/CatalogController.h"
 #include "Server/InteractionController.h"
-#include "Providers/RoyalRoad/RoyalRoadSearch.h"
-#include "Providers/Reddit/RedditDiscovery.h"
+#include "Discovery/RoyalRoad/RoyalRoadSearch.h"
+#include "Discovery/Reddit/RedditDiscovery.h"
 #include "Retrieval/Retriever.h"
 #include "Server/InferenceSettingsController.h"
 
@@ -78,7 +78,7 @@ bool IsFrontendRoute(std::string_view path)
     if (path.size() > 1 && path.ends_with('/'))
         path.remove_suffix(1);
     return path == "/" || path == "/library" || path == "/activity" || path == "/settings" ||
-           path == "/settings/sources" || path == "/settings/inference" || path == "/settings/retrievers";
+           path == "/settings/providers" || path == "/settings/discovery-sources" || path == "/settings/sources" || path == "/settings/inference" || path == "/settings/retrievers";
 }
 
 drogon::HttpResponsePtr Error(drogon::HttpStatusCode status, bool api)

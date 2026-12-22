@@ -1,11 +1,12 @@
+#include "Providers/Reddit/RedditReadiness.h"
 #include "Discovery/Search.h"
 #include "Inference/OllamaSearch.h"
 #include "Persistence/DatabaseService.h"
 #include "Persistence/Migrations/InferenceProviders.h"
 #include "Persistence/Migrations/SourceInstances.h"
 #include "Server/InferenceSettingsController.h"
-#include "Providers/Reddit/RedditSearch.h"
-#include "Providers/Reddit/RedditStory.h"
+#include "Discovery/Reddit/RedditSearch.h"
+#include "RedditStoryTestSupport.h"
 #include <iostream>
 #include "TestSupport.h"
 
@@ -241,7 +242,7 @@ void SettingsChecks()
 
     {
         DatabaseService database(path);
-        const auto prior = database.Client().execSqlSync("SELECT retriever,access_method FROM source_instances WHERE name='Existing API'");
+        const auto prior = database.Client().execSqlSync("SELECT p.retriever,p.access_method FROM source_instances p JOIN discovery_sources d USING(provider_id) WHERE p.provider_type='reddit' AND d.name='Existing API'");
         Require(prior.size() == 1 && prior[0][0].as<std::string>() == "curl" &&
                 prior[0][1].as<std::string>() == "official_api", "Existing API source did not migrate");
         InferenceSettingsController controller(database.Client());
@@ -254,7 +255,11 @@ void SettingsChecks()
         Require(send(controller, drogon::Put, state)->statusCode() == drogon::k400BadRequest, "Unknown task accepted");
         state["providers"][0]["tasks"][0] = "searching";
         state["providers"][0]["searchModel"] = "qwen3:4b-instruct";
-        Require(send(controller, drogon::Put, state)->statusCode() == drogon::k200OK, "Could not store Searching permission");
+        Require(!ResolveStoryAnalysisModel(state["providers"], "1"), "Searching incorrectly granted story analysis");
+        state["providers"][0]["tasks"].append("story_analysis");
+        state["providers"][0]["storyModel"] = "qwen3:4b-instruct";
+        Require(ResolveStoryAnalysisModel(state["providers"], "1").has_value(), "Story analysis grant was ignored");
+        Require(send(controller, drogon::Put, state)->statusCode() == drogon::k200OK, "Could not store inference permissions");
     }
     {
         DatabaseService database(path);
@@ -280,7 +285,7 @@ void SettingsChecks()
     unsetenv("SCRIPTORIUM_REDDIT_ACCESS_TOKEN");
     unsetenv("SCRIPTORIUM_REDDIT_USER_AGENT");
     Require(RedditAccessConfigured("public_web"), "Public Web requires an unexpected environment setting");
-    const std::array sources{SourceInstance{1, {"reddit", "HFY", true, true, "HFY", {}, "curl", "official_api"}, std::nullopt}};
+    const std::array sources{DiscoverySource{1, {1, {"reddit", "Reddit", true, "curl", "official_api"}, std::nullopt}, "HFY", true, "HFY"}};
     const auto resolved = ResolveSearchSources({}, sources);
     Require(resolved.sourceStatuses.size() == 1 && resolved.sourceStatuses[0].status == "blocked",
             "Official API without credentials did not report a dependency");
@@ -370,7 +375,7 @@ void LiveStory(std::string retriever, std::string subreddit, std::string query, 
                 "Reddit returned no observed publication candidates" : page.warning.c_str());
             const auto& candidate = page.hits.front();
             limits.timeout -= std::chrono::ceil<std::chrono::seconds>(AnalysisClock::now() - started);
-            const auto result = VerifyRedditStory(request, candidate, model, limits);
+            const auto result = VerifyDiscoveredRedditStory(request, candidate, model, limits);
             if (const auto* error = std::get_if<RetrieverError>(&result)) throw RetrieverFailure(*error);
             const auto& story = std::get<StoryVerification>(result);
             spdlog::info("{} | source=Reddit | title={} | author={} | publication={} | url={} | narrativeBytes={} | certain={}",

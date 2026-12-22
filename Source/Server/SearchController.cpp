@@ -277,7 +277,7 @@ void SearchController::Handle(const HttpRequestPtr& request, const AdviceCallbac
             search.interactionScope = InteractionScope{owner, id, {}};
             search.cancellation = operation->cancellation.get_token();
             search.progress = [operation](const SearchResponse& response) { UpdateOperation(operation, response, false); };
-            sources_.List([search = std::move(search), operation, id, respond, providers = providers_](auto rows) {
+            sources_.ListDiscovery([search = std::move(search), operation, id, respond, providers = providers_](auto rows) {
                 if (!rows)
                 {
                     std::lock_guard lock(operationMutex);
@@ -307,7 +307,7 @@ void SearchController::Handle(const HttpRequestPtr& request, const AdviceCallbac
 
         const auto watch = SearchDisconnectWatch::Start(request->getConnectionPtr());
         search.cancellation = watch->Token();
-        sources_.List([search = std::move(search), watch, respond, providers = providers_](std::optional<SourceSettingsRepository::Rows> rows) {
+        sources_.ListDiscovery([search = std::move(search), watch, respond, providers = providers_](std::optional<SourceSettingsRepository::DiscoveryRows> rows) {
             if (!rows) return Error(respond, k500InternalServerError, "Could not read source settings.");
             try
             {

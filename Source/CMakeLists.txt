@@ -35,9 +35,11 @@ add_library(scriptorium_discovery STATIC
     Providers/Reddit/RedditDevvitClient.cpp
     Providers/Reddit/RedditWebParser.cpp
     Providers/Reddit/RedditStory.cpp
-    Providers/Reddit/RedditSearch.cpp
-    Providers/Reddit/RedditDiscovery.cpp
-    Providers/RoyalRoad/RoyalRoadSearchParser.cpp
+    Discovery/Reddit/RedditSearch.cpp
+    Discovery/Reddit/RedditSearchTransport.cpp
+    Discovery/RoyalRoad/RoyalRoadDiscovery.cpp
+    Discovery/Reddit/RedditDiscovery.cpp
+    Discovery/RoyalRoad/RoyalRoadSearchParser.cpp
     Providers/Ao3/Ao3SourceProvider.cpp
     Providers/RoyalRoad/RoyalRoadSourceProvider.cpp
 )
@@ -54,7 +56,8 @@ endif()
 
 add_executable(scriptorium Main.cpp Server/SourceSettingsController.cpp Settings/SourceSettingsService.cpp
     Server/InferenceSettingsController.cpp Settings/InferenceProviderSettings.cpp Server/SearchController.cpp Server/InteractionController.cpp
-    Server/CatalogController.cpp Catalog/ImportService.cpp)
+    Server/CatalogController.cpp Catalog/ImportService.cpp
+    Catalog/ImportProvider.cpp)
 target_link_libraries(scriptorium PRIVATE scriptorium_storage scriptorium_discovery)
 set_target_properties(scriptorium PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"

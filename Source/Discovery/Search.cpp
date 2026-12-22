@@ -1,6 +1,6 @@
 #include "Search.h"
 #include "Providers/SourceProviderRegistry.h"
-#include "Providers/Reddit/RedditSearch.h"
+#include "Providers/Reddit/RedditAccess.h"
 #include "Providers/Reddit/RedditDevvitClient.h"
 
 #include <spdlog/spdlog.h>
@@ -37,11 +37,11 @@ const char* RetrievalBlocker(const SourceSettings& settings)
 }
 }
 
-SearchAvailability GetSearchAvailability(const SourceInstance& source)
+SearchAvailability GetSearchAvailability(const DiscoverySource& source)
 {
-    if (!source.settings.enabled || !source.settings.searchable) return SearchAvailability::Disabled;
-    if (RetrievalBlocker(source.settings)) return SearchAvailability::Blocked;
-    const auto* provider = FindSourceProvider(source.settings.providerType);
+    if (!source.enabled || !source.provider.settings.enabled) return SearchAvailability::Disabled;
+    if (source.provider.configurationConflict || RetrievalBlocker(source.provider.settings)) return SearchAvailability::Blocked;
+    const auto* provider = FindSourceProvider(source.provider.settings.providerType);
     if (provider && provider->searchImplemented) return SearchAvailability::Available;
     return SearchAvailability::NotImplemented;
 }
@@ -149,27 +149,27 @@ std::vector<SearchResultGroup> GroupSearchHits(std::vector<PublicationCandidate>
     return results;
 }
 
-SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<const SourceInstance> configured)
+SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<const DiscoverySource> configured)
 {
     SearchResponse response;
     for (const auto id : request.sources)
     {
-        const auto source = std::ranges::find(configured, id, &SourceInstance::id);
+        const auto source = std::ranges::find(configured, id, &DiscoverySource::id);
         if (source == configured.end()) throw std::invalid_argument("Unknown source instance: " + std::to_string(id));
         const auto availability = GetSearchAvailability(*source);
         if (availability != SearchAvailability::Available && availability != SearchAvailability::Blocked)
-            throw std::invalid_argument("Search unavailable for " + source->settings.name + " (" +
+            throw std::invalid_argument("Search unavailable for " + source->name + " (" +
                                         std::string(SearchAvailabilityCode(availability)) + ").");
     }
 
     for (const auto& source : configured)
     {
         const auto availability = GetSearchAvailability(source);
-        auto retrieval = source.settings.retrieval;
+        auto retrieval = source.provider.settings.retrieval;
         RetrieverOptions activeTransport;
-        if (source.settings.retriever == "curl") activeTransport.curl = source.settings.transports.curl;
-        else if (source.settings.retriever == "curl-impersonate")
-            activeTransport.impersonate = source.settings.transports.impersonate;
+        if (source.provider.settings.retriever == "curl") activeTransport.curl = source.provider.settings.transports.curl;
+        else if (source.provider.settings.retriever == "curl-impersonate")
+            activeTransport.impersonate = source.provider.settings.transports.impersonate;
         else
         {
             retrieval.maxAttempts.reset();
@@ -177,22 +177,22 @@ SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<cons
         }
         if (availability != SearchAvailability::Available && availability != SearchAvailability::Blocked) continue;
         if (!request.sources.empty() && std::ranges::find(request.sources, source.id) == request.sources.end()) continue;
-        SearchSourceStatus status{source.id, source.settings.name, std::string(SearchAvailabilityCode(availability)),
-            {}, source.settings.providerType, source.settings.subreddit, source.settings.flair, source.settings.retriever, source.settings.accessMethod, {}, source.settings.devvit, retrieval, activeTransport};
+        SearchSourceStatus status{source.id, source.name, std::string(SearchAvailabilityCode(availability)),
+            {}, source.provider.settings.providerType, source.subreddit, source.flair, source.provider.settings.retriever, source.provider.settings.accessMethod, {}, source.provider.settings.devvit, retrieval, activeTransport, source.matchMode, source.maxCandidates, source.searchInferenceId};
         if (availability == SearchAvailability::Blocked)
-            status.message = RetrievalBlocker(source.settings);
-        else if ((request.matchMode != "auto" || request.publishedAfter || request.publishedBefore) &&
-            (source.settings.providerType != "reddit" || source.settings.accessMethod != "devvit"))
+            status.message = source.provider.configurationConflict ? "Resolve the provider configuration in Settings." : RetrievalBlocker(source.provider.settings);
+        else if ((request.matchMode != "auto" || source.matchMode != "auto" || request.publishedAfter || request.publishedBefore) &&
+            (source.provider.settings.providerType != "reddit" || source.provider.settings.accessMethod != "devvit"))
         {
             status.status = "ineligible";
             status.message = "This access method does not support the requested match mode or publication date filters.";
         }
-        else if (source.settings.providerType == "reddit" && request.page != 1)
+        else if (source.provider.settings.providerType == "reddit" && request.page != 1)
         {
             status.status = "ineligible";
             status.message = "Reddit discovery is available on the first page only.";
         }
-        else if (source.settings.providerType == "royalroad" && !request.author.empty())
+        else if (source.provider.settings.providerType == "royalroad" && !request.author.empty())
         {
             status.status = "ineligible";
             status.message = "Royal Road search supports title criteria only.";
@@ -216,6 +216,9 @@ struct SearchBatch {
     DevvitConnection devvit;
     RetrievalOptions retrieval;
     RetrieverOptions transports;
+    std::string matchMode;
+    unsigned maxCandidates;
+    std::optional<std::string> searchInferenceId;
 };
 
 struct PendingSearch {
@@ -288,7 +291,8 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
         auto batch = std::ranges::find_if(batches, [&](const auto& entry) {
             return entry.providerType == status.providerType && entry.subreddit == status.subreddit &&
                    entry.flair == status.flair && entry.retriever == status.retriever && entry.accessMethod == status.accessMethod && entry.devvit == status.devvit &&
-                   entry.retrieval == status.retrieval && entry.transports == status.transports;
+                   entry.retrieval == status.retrieval && entry.transports == status.transports &&
+                   entry.matchMode == status.matchMode && entry.maxCandidates == status.maxCandidates && entry.searchInferenceId == status.searchInferenceId;
         });
         if (batch == batches.end())
         {
@@ -298,7 +302,7 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
                 status.message = "This provider could not be scheduled for search.";
                 continue;
             }
-            batches.push_back({status.providerType, status.subreddit, status.flair, status.retriever, status.accessMethod, {}, {}, std::nullopt, status.devvit, status.retrieval, status.transports});
+            batches.push_back({status.providerType, status.subreddit, status.flair, status.retriever, status.accessMethod, {}, {}, std::nullopt, status.devvit, status.retrieval, status.transports, status.matchMode, status.maxCandidates, status.searchInferenceId});
             batch = std::prev(batches.end());
         }
         batch->statuses.push_back(index);
@@ -315,6 +319,9 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
         const auto& batch = pending->batches[index];
         auto scoped = request;
         scoped.subreddit = batch.subreddit;
+        scoped.searchInferenceId = batch.searchInferenceId;
+        if (scoped.matchMode == "auto") scoped.matchMode = batch.matchMode;
+        scoped.limit = std::min<std::size_t>(scoped.limit, batch.maxCandidates);
         scoped.flair = batch.flair;
         scoped.retriever = batch.retriever;
         scoped.accessMethod = batch.accessMethod;
@@ -328,8 +335,9 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
         }
         spdlog::debug("Dispatching discovery provider {} using {}", batch.providerType, batch.retriever);
         providers.at(batch.providerType)(scoped,
-            [pending, index, limit = request.limit, page = request.page](
+            [pending, index, limit = request.limit, page = request.page, sourceLimit = scoped.limit](
                 std::optional<ProviderSearchPage> result, std::string error) {
+                if (result && result->hits.size() > sourceLimit) result->hits.resize(sourceLimit);
                 pending->Receive(index, std::move(result), error, limit, page);
             });
     }

@@ -140,12 +140,19 @@ export default function InferencePage() {
                       </SimpleGrid>
                       <Title order={3} size="h5">Tasks</Title>
                       <Switch label="Searching" checked={provider.tasks.includes('searching')}
-                        onChange={(event) => update(provider.id, { tasks: event.currentTarget.checked ? ['searching'] : [] })} />
+                        onChange={(event) => update(provider.id, { tasks: event.currentTarget.checked ? [...provider.tasks, 'searching'] : provider.tasks.filter(task => task !== 'searching') })} />
                       {provider.tasks.includes('searching') && (
                         <TextInput label="Search model" required placeholder="qwen3:4b-instruct" maxLength={150}
                           description="Reddit discovery uses one enabled local Ollama provider with a tool-capable model."
                           value={provider.searchModel} onChange={(event) => update(provider.id, { searchModel: event.currentTarget.value })} />
                       )}
+                      {provider.type === 'ollama' && <>
+                        <Switch label="Story analysis" checked={provider.tasks.includes('story_analysis')}
+                          onChange={event => update(provider.id, { tasks: event.currentTarget.checked
+                            ? [...provider.tasks, 'story_analysis'] : provider.tasks.filter(task => task !== 'story_analysis') })} />
+                        {provider.tasks.includes('story_analysis') && <TextInput label="Story analysis model" required maxLength={150}
+                          value={provider.storyModel ?? ''} onChange={event => update(provider.id, { storyModel: event.currentTarget.value })} />}
+                      </>}
                       <Switch label="Enabled" checked={provider.enabled}
                         onChange={(event) => update(provider.id, { enabled: event.currentTarget.checked })} />
                     </Stack>

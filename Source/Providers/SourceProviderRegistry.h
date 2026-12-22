@@ -18,6 +18,8 @@ struct SourceProviderDescriptor {
   bool implemented;
   bool searchImplemented;
   std::optional<RetrievalRequirements> officialApi;
+  bool supportsMetadataRetrieval{};
+  bool supportsContentRetrieval{};
 
   bool SupportsRetriever(std::string_view accessMethod, const RetrieverDescriptor& retriever) const
   {
@@ -37,11 +39,11 @@ struct SourceProviderDescriptor {
 
 inline constexpr std::array SourceProviders{
     SourceProviderDescriptor{"ao3", "Archive of Our Own", true,
-                             SourceSearchScope::Platform, false, true, false},
-    SourceProviderDescriptor{"royalroad", "Royal Road", true,
-                             SourceSearchScope::Platform, false, false, true},
+                             SourceSearchScope::Platform, false, true, false, std::nullopt, true, false},
+    SourceProviderDescriptor{"royalroad", "Royal Road", false,
+                             SourceSearchScope::Platform, false, false, true, std::nullopt, false, false},
     SourceProviderDescriptor{"reddit", "Reddit", true,
-                             SourceSearchScope::Subreddit, true, false, true, RetrievalRequirements{.authenticatedHttp = true}},
+                             SourceSearchScope::Subreddit, true, false, true, RetrievalRequirements{.authenticatedHttp = true}, true, true},
 };
 
 inline const SourceProviderDescriptor *

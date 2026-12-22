@@ -35,6 +35,7 @@ private:
     boost::uuids::uuid value_;
 };
 
+using ProviderID = CatalogId<struct ProviderIdTag>;
 using StoryID = CatalogId<struct StoryIdTag>;
 using PublicationID = CatalogId<struct PublicationIdTag>;
 

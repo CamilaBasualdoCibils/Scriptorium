@@ -1,4 +1,5 @@
 #include "Catalog/ImportService.h"
+#include "Providers/Ao3/Ao3SourceProvider.h"
 #include "Interactions/HumanInteractionManager.h"
 #include "Persistence/DatabaseService.h"
 #include "Server/CatalogController.h"
@@ -26,8 +27,7 @@ constexpr auto OtherOwner = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 void Sources(drogon::orm::DbClient& db)
 {
-    db.execSqlSync("INSERT INTO source_instances(provider_type,name,enabled,searchable) VALUES ('ao3','Fixture AO3',1,0)");
-    db.execSqlSync("INSERT INTO source_instances(provider_type,name,enabled,searchable) VALUES ('ao3','Second instance',1,0)");
+    db.execSqlSync("INSERT INTO source_instances(provider_type,name,enabled,searchable,default_import) VALUES ('ao3','Fixture AO3',1,0,1)");
 }
 
 Retrieve Fixture(const std::filesystem::path& root, std::atomic_int& calls)
@@ -108,9 +108,109 @@ RetrieverError AnalyzeFailure(ImportService& service, std::string id, RetrievalC
     throw std::runtime_error("Analysis unexpectedly succeeded");
 }
 
+void ProviderSelection()
+{
+    TemporaryDirectory temporary;
+    DatabaseService database(temporary.Path() / "providers.db");
+    auto& db = database.Client();
+    ImportService imports(db);
+    const auto failure = [&](std::string url, std::string_view code) {
+        try { Analyze(imports, url); }
+        catch (const ImportFailure& error)
+        {
+            if (error.code != code) throw std::runtime_error("Unexpected import failure code: " + error.code);
+            return;
+        }
+        throw std::runtime_error("Import unexpectedly succeeded");
+    };
+    failure("https://www.royalroad.com/fiction/123/story", "provider_not_configured");
+    failure("https://www.reddit.com/r/HFY", "unsupported_resource");
+    failure("https://www.reddit.com/r/HFY/comments/abc/story/", "provider_not_configured");
+    failure("https://www.reddit.com/r/NatureofPredators/comments/def/story/", "provider_not_configured");
+    failure("https://archiveofourown.org.example/works/101", "unsupported_website");
+    failure("https://archiveofourown.org@example.com/works/101", "invalid_url");
+    failure("https://example.com/works/101", "unsupported_website");
+
+    db.execSqlSync("INSERT INTO source_instances(provider_type,name,enabled,searchable,subreddit,access_method) "
+                   "VALUES ('reddit','API fixture',1,1,'HFY','official_api')");
+    db.execSqlSync("INSERT INTO discovery_sources(provider_id,name,enabled,subreddit) SELECT provider_id,'HFY',0,'HFY' FROM source_instances WHERE provider_type='reddit'");
+    setenv("SCRIPTORIUM_REDDIT_ACCESS_TOKEN", "fixture-token", 1);
+    setenv("SCRIPTORIUM_REDDIT_USER_AGENT", "fixture-agent", 1);
+    unsigned requests = 0;
+    const Retrieve redditFixture = [&requests](const RetrieverRequest& request) -> RetrieverResult {
+        ++requests;
+        const bool hfy = request.url == "https://oauth.reddit.com/api/info?id=t3_abc";
+        Require(hfy || request.url == "https://oauth.reddit.com/api/info?id=t3_def", "Unexpected Reddit API request");
+        Require(request.maxRequests == 1 && request.maxRedirects == 0, "Reddit import request was not bounded");
+        Json::Value post;
+        post["id"] = hfy ? "abc" : "def";
+        post["subreddit"] = hfy ? "HFY" : "NatureofPredators";
+        post["subreddit_type"] = "public";
+        post["over_18"] = false;
+        post["title"] = "Fixture title";
+        post["author"] = "Fixture author";
+        post["selftext"] = "The scout crossed the valley as the last lights went out.";
+        Json::Value response;
+        response["data"]["children"][0]["kind"] = "t3";
+        response["data"]["children"][0]["data"] = post;
+        return RetrieverResponse{200, {}, Json::FastWriter{}.write(response), request.url};
+    };
+    ImportService reddit(db, redditFixture);
+    for (const auto* url : {"https://www.reddit.com/r/HFY/comments/abc/story/",
+                            "https://www.reddit.com/r/NatureofPredators/comments/def/story/"})
+    {
+        const auto result = Analyze(reddit, url);
+        Require(result["providerName"].asString() == "Reddit" &&
+                result["metadata"]["title"].asString() == "Fixture title", "Reddit provider was not selected");
+        Require(reddit.Discard(Owner, result["previewId"].asString()), "Could not discard Reddit preview");
+    }
+    db.execSqlSync("DELETE FROM discovery_sources");
+    db.execSqlSync("UPDATE source_instances SET access_method='devvit' WHERE provider_type='reddit'");
+    const auto independent = Analyze(reddit, "https://www.reddit.com/r/NatureofPredators/comments/def/story/");
+    Require(independent["metadata"]["title"] == "Fixture title", "Discovering through Devvit broke authorized URL import");
+    Require(reddit.Discard(Owner, independent["previewId"].asString()) && requests == 3,
+            "Reddit import depended on discovery rows or made extra requests");
+    const SourceSettings connection{"reddit", "Reddit", true, "curl", "official_api"};
+    bool analyzed = false;
+    ImportAnalysisContext context{connection, [&analyzed](const auto& messages, const auto& tools, const auto&, auto) {
+        analyzed = true;
+        Require(tools.empty() && messages[1]["content"].asString().find("The scout crossed the valley") != std::string::npos,
+                "Provider story analysis did not receive the authorized post evidence");
+        Json::Value reply;
+        reply["content"] = R"({"publicationId":"def","classification":"story","workMatch":true,"confidence":"certain","evidence":[1]})";
+        return reply;
+    }};
+    const auto verified = MakeRedditImportProvider().analyze(
+        "https://www.reddit.com/r/NatureofPredators/comments/def/story/", redditFixture, {}, context);
+    Require(analyzed && verified.externalId == "def" && !verified.description,
+            "Provider did not verify the story or retained narrative content");
+    unsetenv("SCRIPTORIUM_REDDIT_ACCESS_TOKEN");
+    unsetenv("SCRIPTORIUM_REDDIT_USER_AGENT");
+
+    db.execSqlSync("INSERT INTO source_instances(provider_type,name,enabled,searchable) VALUES ('fixture','Fixture',1,0)");
+    ImportProvider mock{"fixture", "Mock provider", [](auto host, const auto& url) {
+        if (host != "fixture.example") return UrlMatch::None;
+        return url.ends_with("/work/77") ? UrlMatch::Supported : UrlMatch::PlatformOnly;
+    }, [](const auto& url, const auto&, auto, const auto&) {
+        return PublicationMetadata{"fixture", "77", url, "Fixture story", {"Fixture author"}};
+    }};
+    ImportService custom(db, {}, ImportService::Clock::now, {std::move(mock)});
+    const auto preview = Analyze(custom, "https://fixture.example/work/77");
+    Require(preview["providerName"].asString() == "Mock provider" &&
+            preview["providerInstanceName"].asString() == "Fixture", "Mock provider was not resolved");
+    Counts(db, 0, 0);
+    Require(custom.Confirm(Owner, preview["previewId"].asString()).has_value(), "Mock preview did not confirm");
+    Counts(db, 1, 1);
+    Require(db.execSqlSync("SELECT count(*) FROM discovery_sources")[0][0].as<int>() == 0,
+            "Direct import created a discovery source");
+    db.execSqlSync("DELETE FROM source_instances WHERE provider_type='fixture'");
+    Counts(db, 1, 1);
+}
+
 void Run(const std::filesystem::path& root)
 {
     static_assert(!std::is_convertible_v<StoryID, PublicationID> && !std::is_convertible_v<PublicationID, StoryID>);
+    ProviderSelection();
     Identity<StoryID>();
     Identity<PublicationID>();
     TemporaryDirectory temporary;
@@ -202,8 +302,8 @@ void Run(const std::filesystem::path& root)
         const auto a = Analyze(imports, Chapter)["previewId"].asString();
         const auto b = Analyze(imports, std::string(Work) + "?view_adult=true")["previewId"].asString();
         db.execSqlSync("UPDATE source_instances SET enabled = 0");
-        Reject<RetrieverFailure>([&] { imports.Confirm(Owner, a); }, "Disabled source still eligible for confirmation");
-        AnalyzeFailure(imports, "64099456", RetrievalCode::Unavailable);
+        Reject<ImportFailure>([&] { imports.Confirm(Owner, a); }, "Disabled source still eligible for confirmation");
+        Reject<ImportFailure>([&] { Analyze(imports, Work); }, "Disabled provider accepted");
         db.execSqlSync("UPDATE source_instances SET enabled = 1");
         db.execSqlSync("CREATE TRIGGER fail_library BEFORE INSERT ON library_stories BEGIN SELECT RAISE(ABORT, 'fixture'); END");
         Reject([&] { imports.Confirm(Owner, a); }, "Persistence failure reported success");

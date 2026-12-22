@@ -70,11 +70,12 @@ function PublicationDetails({ candidate }: { candidate: PublicationCandidate }) 
   );
 }
 
-export function PublicationSelection({ result, selected, onChange, onBack }: {
+export function PublicationSelection({ result, selected, onChange, onBack, onImport }: {
   result: SearchResultGroup;
   selected: string[];
   onChange: (selection: string[]) => void;
   onBack: () => void;
+  onImport: (url: string) => void;
 }) {
   return (
     <Stack>
@@ -83,10 +84,12 @@ export function PublicationSelection({ result, selected, onChange, onBack }: {
       {result.provisional && <Text size="sm" c="dimmed">Provisional match based on title and author.</Text>}
       {result.publications.map((candidate) => {
         const id = publicationId(candidate);
+        const url = safeHttpsUrl(candidate.canonicalUrl);
         return (
           <Card key={id} withBorder>
             <Checkbox label={`Show details for ${sourceLabels([candidate])}`} checked={selected.includes(id)}
               onChange={(event) => onChange(event.currentTarget.checked ? [...selected, id] : selected.filter((item) => item !== id))} />
+            {url && <Button variant="light" onClick={() => onImport(url)}>Import from {sourceLabels([candidate])}</Button>}
             {selected.includes(id) && <PublicationDetails candidate={candidate} />}
           </Card>
         );

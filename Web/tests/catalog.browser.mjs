@@ -87,6 +87,26 @@ try {
   await page.goto(`${origin}/library`);
   await page.getByRole('heading', { name: 'My Library' }).waitFor();
   await button('Add to Library').click();
+  await page.route('**/api/v1/discovery-sources', route => route.fulfill({ json: [
+    { id: '100', name: 'Discovery fixture', providerType: 'ao3', searchAvailability: 'available' },
+  ] }));
+  await page.route('**/api/v1/search', route => route.fulfill({ json: {
+    complete: true, sourceStatuses: [], results: [{ transientResultId: 'discovery-fixture', publications: [
+      { providerType: 'ao3', externalWorkId: '64099456', title: 'Discovery fixture result',
+        canonicalUrl: chapter, metrics: {}, sources: [{ id: '100', name: 'Discovery fixture' }] },
+    ] }],
+  } }));
+  await tab('Source discovery').click();
+  await page.getByRole('searchbox', { name: 'Search by title' }).fill('Discovery fixture result');
+  await button('Search').click();
+  await page.getByRole('button', { name: /Discovery fixture result/ }).click();
+  const selectedImport = page.waitForRequest(request => request.url().endsWith('/api/v1/imports/analyze'));
+  await page.getByRole('button', { name: /^Import from / }).click();
+  const selectedRequest = await selectedImport;
+  assert.equal(selectedRequest.postDataJSON().url, chapter);
+  await visible(preview);
+  assert.equal((await library()).length, 0);
+  await button('No').click();
   await tab('Search').click();
   await page.getByRole('textbox', { name: 'Title or author' }).fill('Orbit');
   await button('Search catalog').click();
@@ -96,7 +116,7 @@ try {
   assert(await input.evaluate(element => element === document.activeElement));
   await input.fill('https://example.com/works/1');
   await button('Analyze').click();
-  await visible(page.getByRole('alert').filter({ hasText: 'Archive of Our Own' }));
+  await visible(page.getByRole('alert').filter({ hasText: 'No provider supports this website.' }));
   const optionsDb = new DatabaseSync(resolve(temporary, 'catalog.db'));
   try {
     optionsDb.prepare('UPDATE source_instances SET retrieval_options = ?').run(JSON.stringify({ maxHTTPRequests: 1 }));
@@ -114,7 +134,7 @@ try {
   await analyze(chapter);
   await visible(dialog.getByText('Élodie Díaz'));
   await visible(dialog.getByText('A map folds into a satellite.', { exact: false }));
-  assert.equal(await dialog.getByRole('link', { name: 'Open original on AO3' }).getAttribute('href'), canonical);
+  assert.equal(await dialog.getByRole('link', { name: 'Open original publication' }).getAttribute('href'), canonical);
   assert.equal((await library()).length, 0);
   await button('No').click();
   assert.equal(await input.inputValue(), chapter);

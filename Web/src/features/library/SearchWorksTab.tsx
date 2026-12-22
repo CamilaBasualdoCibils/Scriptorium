@@ -5,16 +5,16 @@ import { requestError } from '../../api/request';
 import { searchWorks, pollSearch, cancelSearch } from '../../api/search';
 import InteractionList from '../interactions/InteractionList';
 import type { SearchResponse, SearchResultGroup } from '../../api/search';
-import { listSources } from '../../api/sources';
-import type { SourceInstance } from '../../api/sources';
+import { listDiscoverySources } from '../../api/sources';
+import type { DiscoverySource } from '../../api/sources';
 import { PublicationSelection, SearchResults } from './SearchResults';
 import { initialPublicationSelection } from './publicationDisplay';
 
-export default function SearchWorksTab({ active }: { active: boolean }) {
+export default function SearchWorksTab({ active, onImport }: { active: boolean; onImport: (url: string) => void }) {
   const [query, setQuery] = useState('');
   const [author, setAuthor] = useState('');
   const [sourceIds, setSourceIds] = useState<string[]>([]);
-  const [sources, setSources] = useState<SourceInstance[]>();
+  const [sources, setSources] = useState<DiscoverySource[]>();
   const [sourceError, setSourceError] = useState('');
   const [sourceAttempt, setSourceAttempt] = useState(0);
   const [response, setResponse] = useState<SearchResponse>();
@@ -34,7 +34,7 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    listSources(controller.signal).then((entries) => {
+    listDiscoverySources(controller.signal).then((entries) => {
       if (controller.signal.aborted) return;
       setSources(entries);
       setSourceIds((current) => current.filter((id) =>
@@ -132,7 +132,7 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
         <PublicationSelection result={preview}
           selected={selections[preview.transientResultId] ?? initialPublicationSelection(preview.publications)}
           onChange={(selection) => setSelections((current) => ({ ...current, [preview.transientResultId]: selection }))}
-          onBack={() => setPreview(undefined)} />
+          onBack={() => setPreview(undefined)} onImport={onImport} />
       ) : (
         <Stack>
           <form onSubmit={submit}>
@@ -162,11 +162,11 @@ export default function SearchWorksTab({ active }: { active: boolean }) {
           </Alert>}
           {!sourceError && sources && !eligible.length && !blockedReddit && (
             <Alert color="yellow" title="Search unavailable">
-              Enable a source and its Enable Search setting to search.
+              Enable a discovery source and its provider to search.
             </Alert>
           )}
           {blockedReddit && !response && <Alert color="yellow" title="Source search unavailable">
-            Check API credentials, if applicable, and the selected retriever in Source settings.
+            Check API credentials, if applicable, and the selected retriever in Providers settings.
           </Alert>}
           {loading && <Loader size="sm" aria-label="Searching sources" />}
           {error && <Alert color="red" role="alert">{error}</Alert>}

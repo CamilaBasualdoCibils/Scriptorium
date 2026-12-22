@@ -40,9 +40,9 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 **Retrievers retrieve. Content providers define what to retrieve, when it is ready, and how to interpret it. Retrievers must never contain platform-specific implementations.**
 
-- A source provider describes one publication platform. A source instance stores installation-wide preferences and platform settings. Allow multiple instances per provider and keep descriptor capabilities separate from runtime readiness.
-- Persist source instances through the SQLite repository and versioned API. Keep provider setting validation on the backend, and keep enabled and search inclusion preferences independent.
-- A search-included Reddit instance requires one subreddit. Store the bare subreddit name. Keep approved discovery and acquisition readiness separate. Discovery reports actual provider availability separately from search preferences.
+- Keep one configured provider per publishing platform. The provider owns URL recognition, connection and retrieval settings, and analysis of known publications. Keep declared capabilities separate from runtime readiness.
+- Discovery sources own search implementations, scope, enabled state, and search-specific limits and inference choices. Each source references a configured provider. Store Reddit subreddits and flair only in discovery sources.
+- Send selected discovery URLs through the same provider analysis and confirmation flow as manually submitted URLs. Persist only confirmed normalized data in the catalog. Preserve competing legacy provider settings and require a user choice when they disagree.
 
 - Use the shared settings save and navigation warning UI on settings pages. Inference settings store external server configurations. The enabled flag is a preference and does not establish connectivity.
 

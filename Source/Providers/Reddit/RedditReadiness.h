@@ -3,6 +3,7 @@
 #include "Retrieval/Retriever.h"
 
 namespace Scriptorium {
+std::optional<RetrieverError> ClassifyRedditDocument(const RetrieverResponse& response);
 
 inline bool RedditUsesBrowserReadiness(std::string_view retriever)
 {

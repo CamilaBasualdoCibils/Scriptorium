@@ -180,9 +180,16 @@ std::optional<Json::Value> CatalogRepository::Relationships(StoryID id) const
     return result;
 }
 
-Json::Value CatalogRepository::Import(const PublicationMetadata& metadata, const std::string& retrievedAt) const
+Json::Value CatalogRepository::Import(const PublicationMetadata& metadata, const std::string& retrievedAt, std::optional<std::string> providerId) const
 {
     return Commit(client_, [&](DbClient& transaction) {
+        if (providerId)
+        {
+            const auto eligible = transaction.execSqlSync(
+                "SELECT 1 FROM source_instances WHERE provider_id = ? AND provider_type = ? AND enabled = 1 AND direct_import = 1 AND archived_configuration = 0 AND configuration_conflict = 0",
+                *providerId, metadata.providerType);
+            if (eligible.empty()) throw std::runtime_error("The import provider is no longer available.");
+        }
         const auto rows = transaction.execSqlSync(
             "SELECT id, story_id FROM publications WHERE provider_type = ? AND external_id = ?",
             metadata.providerType, metadata.externalId);
@@ -196,15 +203,16 @@ Json::Value CatalogRepository::Import(const PublicationMetadata& metadata, const
             transaction.execSqlSync("INSERT INTO stories(id,title,authors,description,status,updated_at,searchable_title,searchable_authors) "
                 "VALUES (?,?,?,?,?,?,?,?)", storyId, metadata.title, CompactJson(serialized["authors"]),
                 metadata.description, metadata.status, metadata.updatedAt, Searchable(metadata.title), CompactJson(searchAuthors));
-            transaction.execSqlSync("INSERT INTO publications(id,story_id,provider_type,external_id,canonical_url,metadata,retrieved_at) "
-                "VALUES (?,?,?,?,?,?,?)", publicationId, storyId, metadata.providerType, metadata.externalId,
-                metadata.canonicalUrl, CompactJson(serialized), retrievedAt);
+            transaction.execSqlSync("INSERT INTO publications(id,story_id,provider_type,external_id,canonical_url,metadata,retrieved_at,provider_id) "
+                "VALUES (?,?,?,?,?,?,?,?)", publicationId, storyId, metadata.providerType, metadata.externalId,
+                metadata.canonicalUrl, CompactJson(serialized), retrievedAt, providerId);
         }
         else
         {
             transaction.execSqlSync("UPDATE publications SET metadata = ?, retrieved_at = ? WHERE id = ? AND retrieved_at < ?",
                 CompactJson(serialized), retrievedAt, publicationId, retrievedAt);
         }
+        if (providerId) transaction.execSqlSync("UPDATE publications SET provider_id = coalesce(provider_id, ?) WHERE id = ?", providerId, publicationId);
         const auto alreadyInLibrary = transaction.execSqlSync(
             "SELECT EXISTS(SELECT 1 FROM library_stories WHERE library_id = ? AND story_id = ?)",
             Library, storyId)[0][0].as<int>() != 0;

@@ -42,6 +42,10 @@ void Execute(std::string_view name, const AdviceCallback& respond, const std::fu
         if (result.isNull()) Error(respond, k404NotFound, "Story or import preview not found. Analyze the URL again if the preview expired.", "not_found");
         else Send(respond, result);
     }
+    catch (const ImportFailure& error)
+    {
+        Error(respond, error.code == "ambiguous_provider" ? k409Conflict : k400BadRequest, error.what(), error.code);
+    }
     catch (const std::invalid_argument& error)
     {
         Error(respond, k400BadRequest, error.what(), "invalid_request");
@@ -185,17 +189,15 @@ bool CatalogController::Handle(const HttpRequestPtr& request, const AdviceCallba
             const auto body = request->body().size() <= 4096 ? request->getJsonObject() : nullptr;
             if (!body || !body->isObject() || !(*body)["url"].isString() || !(*body)["operationId"].isString() ||
                 !HumanInteractionManager::ValidOwner((*body)["operationId"].asString()))
-                Error(respond, k400BadRequest, "Expected an AO3 URL and an analysis operation ID.", "invalid_request");
+                Error(respond, k400BadRequest, "Expected an URL and an analysis operation ID.", "invalid_request");
             else
             {
                 auto url = (*body)["url"].asString();
                 auto operation = (*body)["operationId"].asString();
-                if (!DetectAo3Work(url))
-                    Error(respond, k400BadRequest, "Enter an HTTPS Archive of Our Own work or chapter URL.", "unsupported_url");
-                else if (!imports_.Start(owner, operation))
-                    Error(respond, k429TooManyRequests, "AO3 analysis is busy. Try again shortly.", "busy");
+                if (!imports_.Start(owner, operation))
+                    Error(respond, k429TooManyRequests, "analysis is busy. Try again shortly.", "busy");
                 else analysisWorker_.runTaskInQueue([this, respond, owner, operation, url] {
-                    Execute("analyze AO3 URL", respond, [&] { return imports_.Analyze(owner, operation, url); });
+                    Execute("analyze URL", respond, [&] { return imports_.Analyze(owner, operation, url); });
                 });
             }
         }
@@ -216,7 +218,7 @@ bool CatalogController::Handle(const HttpRequestPtr& request, const AdviceCallba
         Send(respond, {}, k204NoContent);
     }
     else if (action.starts_with("previews/") && method == Post)
-        Enqueue("confirm AO3 import", respond, [this, owner, id] { return imports_.Confirm(owner, id).value_or(Json::Value{}); });
+        Enqueue("confirm import", respond, [this, owner, id] { return imports_.Confirm(owner, id).value_or(Json::Value{}); });
     else invalidMethod();
     return true;
 }

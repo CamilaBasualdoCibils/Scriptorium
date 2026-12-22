@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Settings/SourceInstance.h"
+#include "Settings/DiscoverySource.h"
 #include "Retrieval/Retriever.h"
 
 #include <functional>
@@ -15,7 +15,7 @@ namespace Scriptorium {
 
 enum class SearchAvailability { Available, Disabled, NotImplemented, Blocked };
 
-SearchAvailability GetSearchAvailability(const SourceInstance& source);
+SearchAvailability GetSearchAvailability(const DiscoverySource& source);
 std::string_view SearchAvailabilityCode(SearchAvailability availability);
 
 struct SearchResponse;
@@ -39,6 +39,7 @@ struct SearchRequest {
     std::string matchMode{"auto"};
     std::optional<std::int64_t> publishedAfter;
     std::optional<std::int64_t> publishedBefore;
+    std::optional<std::string> searchInferenceId;
 };
 
 struct SearchSource {
@@ -97,6 +98,9 @@ struct SearchSourceStatus {
     DevvitConnection devvit;
     RetrievalOptions retrieval;
     RetrieverOptions transports;
+    std::string matchMode{"auto"};
+    unsigned maxCandidates{40};
+    std::optional<std::string> searchInferenceId;
 };
 
 struct SearchResponse {
@@ -123,6 +127,6 @@ void RunSearch(const SearchRequest& request, SearchResponse response,
 
 // Preserve relevance order, deduplicate exact publications, and mark heuristic groups.
 std::vector<SearchResultGroup> GroupSearchHits(std::vector<PublicationCandidate> hits, std::size_t limit);
-SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<const SourceInstance> configured);
+SearchResponse ResolveSearchSources(const SearchRequest& request, std::span<const DiscoverySource> configured);
 
 } // namespace Scriptorium

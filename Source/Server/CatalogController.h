@@ -20,7 +20,7 @@ private:
     ImportService imports_;
     std::atomic_uint queued_{};
     trantor::ConcurrentTaskQueue databaseWorker_{2, "catalog"};
-    trantor::ConcurrentTaskQueue analysisWorker_{1, "AO3 metadata"};
+    trantor::ConcurrentTaskQueue analysisWorker_{1, "Import metadata"};
 };
 
 } // namespace Scriptorium

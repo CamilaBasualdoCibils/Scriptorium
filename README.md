@@ -70,30 +70,34 @@ TASK-002 established typed configuration, SQLite migrations and a filesystem con
 
 ### Settings and Add to Library
 
-Expand **Settings** in the sidebar to open **Sources** or **Inference**. Use
-**Save** on each page to apply changes. Navigation warns before discarding edits.
+Expand **Settings** in the sidebar to open **Providers**, **Discovery Sources**
+or **Inference**. Use **Save** to apply changes. Navigation warns before
+discarding edits.
 
-**Settings → Sources** manages source instances in SQLite. A source provider
-describes a publication platform and its planned capabilities. A source instance
-holds a display name, enabled and search inclusion preferences, and platform
-settings. Multiple instances may share one provider.
+**Settings → Providers** manages one connection per publishing platform,
+including credentials, a retriever, and retrieval limits. When legacy
+connections disagree, **Resolve configuration** lets you choose which saved
+connection to use. Saved choices remain archived.
 
-Archive of Our Own supports public metadata import through compatible
-retrievers, including standard cURL, cURL Impersonate and Chromium. Royal Road
-and Reddit provide their existing optional discovery flows. The source editor
-lists all capability matches and marks unavailable retrievers as disabled.
-Reddit discovery and acquisition have independent eligibility. Search inclusion requires one subreddit. URL-only instances may
-leave it blank. Subreddit settings accept
-a bare name or an `r/` or `/r/` prefix and store the name alone. The optional
-story flair filter belongs to the instance.
+**Settings → Discovery Sources** manages search locations and their candidate
+limits. A shared Reddit provider can serve multiple subreddits, each with its
+own enabled state and optional flair filter. Devvit locations can also set
+their preferred match strategy. Reddit discovery sources can also point to the authorized Searching inference provider. Select a result's publication to open the
+same URL import preview used for pasted links. Disabling a provider pauses
+its locations. Remove or reassign those locations before deleting the provider.
 
-**My Library → Add to Library → From URL** analyzes a public AO3 work or
-chapter URL. Enable an Archive of Our Own source with an eligible retriever in **Settings → Sources**
-first. If several AO3 configurations qualify, import uses the earliest saved
-eligible instance. Chapter links identify their canonical parent work in the
-catalog, while the valid submitted chapter path is fetched directly. Query
-and fragment variants are stripped before sending the request; a chapter
-request is never automatically substituted with a parent request.
+**My Library → Add to Library → From URL** detects the provider from a story URL
+and previews metadata before confirmation. Direct imports work without a
+discovery source. AO3 accepts public work and chapter URLs. A chapter URL is
+retrieved directly and normalized to its parent work for catalog identity.
+Reddit URL imports require authorized API Access and can resolve public posts
+outside configured discovery subreddits. An optional local Ollama Story
+analysis model verifies narrative evidence from the selected post before the
+metadata preview. Discovery uses its separate Searching permission. A connection
+can use Devvit for discovery and authorized Reddit API credentials for direct
+imports. Royal Road fiction
+URLs are recognized, with direct retrieval unavailable.
+
 Review the recovered metadata and choose **Yes and import to library** to save
 it. Choose **No** to edit the link again. Previews expire after five minutes
 and closing the dialog discards the preview.
@@ -277,7 +281,7 @@ HTTP 200 HTML remains a valid transport response until a source classifies it.
 
 ### Per-source retrieval options
 
-**Settings → Sources** stores common retrieval overrides separately from
+**Settings → Providers** stores common retrieval overrides separately from
 each transport's settings. Standard cURL and cURL Impersonate each have
 their own connection timeout. Clearing an input restores the default.
 Switching retrievers retains the other transport's saved settings.
@@ -358,7 +362,7 @@ policy continues to make Chromium unavailable within that container.
 
 ### Reddit access modes (TASK-010)
 
-Reddit sources offer exactly three access modes in Settings → Sources:
+Reddit sources offer exactly three access modes in Settings → Providers:
 
 - **Offline** is the default for new Reddit sources. It permits reference workflows and issues no live search requests. Legacy Public Web sources migrate to Offline and need reconfiguration.
 - **API Access** retains the existing authorized official Reddit API mode. Set `SCRIPTORIUM_REDDIT_ACCESS_TOKEN` and `SCRIPTORIUM_REDDIT_USER_AGENT` in the backend environment. Existing API selections are preserved.

@@ -1,6 +1,6 @@
 #include "Discovery/Search.h"
 #include "TestSupport.h"
-#include "Providers/RoyalRoad/RoyalRoadSearch.h"
+#include "Discovery/RoyalRoad/RoyalRoadSearch.h"
 #include "Server/SearchController.h"
 #include "Persistence/DatabaseService.h"
 
@@ -48,9 +48,9 @@ void Run(const std::filesystem::path& root)
             "Limit lost duplicate publication provenance");
 
     const std::array configured{
-        SourceInstance{1, {"royalroad", "Royal Road", true, true, {}, {}}, std::nullopt},
-        SourceInstance{2, {"ao3", "AO3", true, true, {}, {}}, std::nullopt},
-        SourceInstance{3, {"royalroad", "Disabled", false, true, {}, {}}, std::nullopt},
+        DiscoverySource{1, {1, {"royalroad", "Royal Road", true}, std::nullopt}, "Entire catalog", true},
+        DiscoverySource{2, {2, {"ao3", "AO3", true}, std::nullopt}, "Entire archive", true},
+        DiscoverySource{3, {1, {"royalroad", "Royal Road", true}, std::nullopt}, "Disabled", false},
     };
     const SearchRequest request{"Lantern & 海", {}, 40, 1};
     const auto resolved = ResolveSearchSources(request, configured);
@@ -188,6 +188,8 @@ void Run(const std::filesystem::path& root)
     database.Client().execSqlSync(
         "INSERT INTO source_instances(provider_type,name,enabled,searchable) VALUES (?,?,?,?)",
         std::string("royalroad"), std::string("Royal Road Fixture"), 1, 1);
+    database.Client().execSqlSync(
+        "INSERT INTO discovery_sources(provider_id,name,enabled) SELECT provider_id,name,1 FROM source_instances WHERE provider_type='royalroad'");
     const SearchController controller(database.Client(), providers);
     auto sendSearch = [&](const Json::Value& body) {
         auto http = drogon::HttpRequest::newHttpJsonRequest(body);

@@ -40,6 +40,8 @@ export interface Story {
 }
 
 export interface ImportPreview {
+  providerName?: string;
+  providerInstanceName?: string;
   previewId: string;
   metadata: PublicationMetadata;
 }

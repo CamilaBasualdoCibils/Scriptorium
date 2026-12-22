@@ -151,3 +151,26 @@ with each native transport. Live AO3 testing remains paused at the user's reques
 The configurable retrieval and cURL connection timeout ceilings are now
 300,000 ms. AO3 uses the configured analysis deadline up to that ceiling,
 with the existing 15-second default and shared request budget.
+
+## TASK-014
+
+Provider instances own platform access and retrieval configuration. Discovery
+sources reference a provider UUID and own the discovery location and enabled
+state. Migration 9 retains the existing provider configuration rows, assigns
+provider UUIDs and migrates previous search scopes. Publications preserve their
+platform identity and canonical links independently of the provider association.
+
+Direct URL import uses provider-owned, network-free URL matchers. It resolves
+an enabled direct-import instance, uses that instance's configured retriever
+and retains the preview and confirmation flow. AO3 chapter links resolve to
+work identity. Reddit API Access can resolve public post metadata without an
+existing discovery scope. Royal Road URLs are recognized and currently have
+no direct import handler.
+
+
+The TASK-014 correction uses migration 10 to keep one configured provider
+per platform. Search locations retain separate scope, enabled state and
+candidate settings. Conflicting connections remain archived and block the
+shared platform until the user selects a configuration. Search adapters
+produce candidates. The generic import service passes the selected URL to
+the provider for analysis, then sends confirmed metadata to the catalog.

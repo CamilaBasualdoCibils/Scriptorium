@@ -47,15 +47,14 @@ export default function AddToLibraryDialog({ onClose, onAdded, lastSearch, onSea
     if (tab === 'url' && !preview && !analyzing) input.current?.focus();
   }, [tab, preview, analyzing]);
 
-  async function analyze(event: FormEvent) {
-    event.preventDefault();
-    if (active.current || previewId.current || !url.trim()) return;
+  async function analyze(storyUrl: string) {
+    if (active.current || previewId.current || !storyUrl.trim()) return;
     const operation = { id: newInteractionToken(), controller: new AbortController() };
     active.current = operation;
     setError('');
     setAnalyzing(true);
     try {
-      const result = await analyzeStory(url.trim(), operation.id, operation.controller.signal);
+      const result = await analyzeStory(storyUrl.trim(), operation.id, operation.controller.signal);
       if (active.current !== operation) {
         void discardPreview(result.previewId).catch(() => {});
         return;
@@ -121,10 +120,11 @@ export default function AddToLibraryDialog({ onClose, onAdded, lastSearch, onSea
                   <NoCover compact />
                   <Stack gap="xs" className="catalog-text">
                     <Title order={3}>{preview.metadata.title}</Title>
+                    {preview.providerName && <Text size="sm">{preview.providerName} · {preview.providerInstanceName}</Text>}
                     <Text>{preview.metadata.authors.join(', ')}</Text>
                     <PublicationFacts metadata={preview.metadata} full />
                     {preview.metadata.description && <Text size="sm" className="catalog-summary">{preview.metadata.description}</Text>}
-                    <OriginalLink url={preview.metadata.canonicalUrl}>Open original on AO3</OriginalLink>
+                    <OriginalLink url={preview.metadata.canonicalUrl}>Open original publication</OriginalLink>
                   </Stack>
                 </div>
                 <Group justify="flex-end">
@@ -133,9 +133,9 @@ export default function AddToLibraryDialog({ onClose, onAdded, lastSearch, onSea
                 </Group>
               </>
             ) : (
-              <Stack component="form" onSubmit={analyze}>
+              <Stack component="form" onSubmit={(event: FormEvent) => { event.preventDefault(); void analyze(url); }}>
                 <TextInput ref={input} data-autofocus label="Story or publication URL" type="url" required
-                  maxLength={2048} placeholder="https://archiveofourown.org/works/…"
+                  maxLength={2048} placeholder="https://…"
                   disabled={analyzing} value={url} onChange={event => setUrl(event.currentTarget.value)} />
                 {analyzing && <Text size="sm" role="status">Analyzing the publication URL…</Text>}
                 <Group justify="flex-end">
@@ -151,7 +151,11 @@ export default function AddToLibraryDialog({ onClose, onAdded, lastSearch, onSea
             lastSearch={lastSearch} onSearch={onSearch} />
         </Tabs.Panel>
         <Tabs.Panel value="discovery" pt="md">
-          <SearchWorksTab active={tab === 'discovery'} />
+          <SearchWorksTab active={tab === 'discovery'} onImport={storyUrl => {
+            setUrl(storyUrl);
+            setTab('url');
+            void analyze(storyUrl);
+          }} />
         </Tabs.Panel>
       </Tabs>
     </Modal>

@@ -40,10 +40,11 @@ function NumericFields({ fields, values, onChange, providerDefaults = false }: {
   );
 }
 
-export default function SourceEditor({ providers, settings, saving, onChange }: {
+export default function SourceEditor({ providers, settings, saving, editing, onChange }: {
   providers: SourceProvider[];
   settings: SourceSettings | null;
   saving: boolean;
+  editing: boolean;
   onChange: (settings: SourceSettings) => void;
 }) {
   const [retrievers, setRetrievers] = useState<Retriever[]>([]);
@@ -68,7 +69,7 @@ export default function SourceEditor({ providers, settings, saving, onChange }: 
     const next = providers.find((entry) => entry.type === value);
     if (!next || next.type === settings?.providerType) return;
     onChange({ providerType: next.type, name: settings?.name ?? '', enabled: false,
-      searchable: false, retriever: settings?.retriever ?? 'curl', accessMethod: next.type === 'reddit' ? 'offline' : 'public_web', configuration: {}, retrievalOptions: settings?.retrievalOptions, retrieverConfiguration: settings?.retrieverConfiguration });
+      retriever: settings?.retriever ?? 'curl', accessMethod: next.type === 'reddit' ? 'offline' : 'public_web', configuration: {}, retrievalOptions: settings?.retrievalOptions, retrieverConfiguration: settings?.retrieverConfiguration });
   }
 
   function update(patch: Partial<SourceSettings>) {
@@ -78,7 +79,7 @@ export default function SourceEditor({ providers, settings, saving, onChange }: 
   return (
     <Fieldset disabled={saving} variant="unstyled">
       <Stack>
-        <Select label="Provider" placeholder="Select a provider" required
+        <Select label="Provider" placeholder="Select a provider" required disabled={editing}
           value={settings?.providerType ?? null} onChange={chooseProvider}
           data={providers.map(({ type, displayName }) => ({ value: type, label: displayName }))} />
         {settings && provider && <SourceFormFields provider={provider} settings={settings} onChange={update} />}

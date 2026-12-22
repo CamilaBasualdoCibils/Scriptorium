@@ -57,7 +57,7 @@ const configuration = { name: 'Transport fixture', providerType: 'royalroad', en
 try {
   await start();
   const created = await submit('sources', 'POST', configuration);
-  assert.equal(created.status, 201);
+  assert.equal(created.status, 201, await created.clone().text());
   const { id } = await created.json();
   const emptyBrowserOptions = await submit('sources/' + id, 'PUT', {
     ...configuration, retrieverConfiguration: { chromium: {} },
@@ -86,7 +86,7 @@ try {
   assert(retrievers.find(x => x.id === 'curl-impersonate')?.available);
   browser = await chromium.launch();
   const page = await browser.newPage();
-  await page.goto(base + '/settings/sources');
+  await page.goto(base + '/settings/providers');
   const edit = page.getByRole('button', { name: 'Edit', exact: true });
   await edit.click();
   const timeout = page.getByRole('textbox', { name: 'Connect timeout (ms)', exact: true });
@@ -125,7 +125,7 @@ try {
   // Invalid save must keep the draft and expose the backend's exact validation message.
   await cap.fill('1');
   const invalidSave = page.waitForResponse(response => response.request().method() === 'PUT' &&
-    response.url() === base + '/api/v1/sources/' + id);
+    response.url() === base + '/api/v1/providers/instances/' + id);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const rejected = await invalidSave;
   assert.equal(rejected.status(), 400);
@@ -135,7 +135,7 @@ try {
   assert.equal(await cap.inputValue(), '1');
   await cap.fill('7');
   const saving = page.waitForResponse(response => response.request().method() === 'PUT' &&
-    response.url() === base + '/api/v1/sources/' + id);
+    response.url() === base + '/api/v1/providers/instances/' + id);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const response = await saving;
   assert.equal(response.status(), 200, await response.text());
@@ -205,19 +205,33 @@ try {
     accessMethod: 'offline', configuration: { subreddit: 'fixture' } };
   const reddit = await submit('sources', 'POST', redditSettings);
   assert.equal(reddit.status, 201);
-  const redditId = (await reddit.json()).id;
+  const redditProvider = await reddit.json();
+  const redditId = redditProvider.id;
   const legacy = await submit('sources/' + redditId, 'PUT', {
     ...redditSettings, configuration: { subreddit: 'fixture', devvitTokenConfigured: false },
   });
   assert.equal(legacy.status, 200, await legacy.text());
   await page.reload();
   await page.getByRole('article').filter({ hasText: 'Reddit fixture' }).getByRole('button', { name: 'Edit' }).click();
-  await page.getByRole('textbox', { name: 'Source name', exact: true }).fill('Updated Reddit fixture');
+  await page.getByRole('textbox', { name: 'Provider name', exact: true }).fill('Updated Reddit fixture');
   const redditSaving = page.waitForResponse(response => response.request().method() === 'PUT');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   assert.equal((await redditSaving).status(), 200);
   await page.getByText('Saved Updated Reddit fixture.', { exact: true }).waitFor();
-  console.log('Source editor switch, capability matching, validation, cancel, restart, and legacy PUT checks passed.');
+  for (const [name, subreddit] of [['HFY', 'HFY'], ['Nature of Predators', 'NatureofPredators']]) {
+    const scope = await submit('discovery-sources', 'POST', {
+      name, subreddit, providerId: redditProvider.providerId, enabled: true, maxCandidates: 8,
+    });
+    assert.equal(scope.status, 201, await scope.text());
+  }
+  await page.goto(base + '/settings/discovery-sources');
+  await page.getByText('Nature of Predators', { exact: true }).waitFor();
+  await page.getByText('HFY', { exact: true }).waitFor();
+  await page.goto(base + '/settings/providers');
+  await page.getByRole('article').filter({ hasText: 'Updated Reddit fixture' }).waitFor();
+  assert.equal(await page.getByRole('article').filter({ hasText: 'Nature of Predators' }).count(), 0);
+  assert.equal(await page.getByRole('article').filter({ hasText: 'HFY' }).count(), 0);
+  console.log('Provider editor, retrieval validation, restart, and separate discovery locations passed.');
 } finally {
   await browser?.close();
   await stop();

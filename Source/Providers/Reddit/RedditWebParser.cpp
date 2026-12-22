@@ -1,4 +1,4 @@
-#include "RedditSearch.h"
+#include "Providers/Reddit/RedditPost.h"
 #include "Retrieval/Retriever.h"
 
 #include <libxml/HTMLparser.h>

@@ -1,11 +1,9 @@
-#include "RedditSearch.h"
-#include "RedditReadiness.h"
-#include "RedditDevvitClient.h"
-
-
-#include <drogon/HttpClient.h>
+#include "Catalog/ImportProvider.h"
+#include "RedditAccess.h"
+#include "RedditStory.h"
 #include <algorithm>
 #include <cstdlib>
+#include <regex>
 #include <stdexcept>
 
 namespace Scriptorium {
@@ -20,14 +18,6 @@ std::string Credentials(const char* name)
     return text;
 }
 
-bool Word(std::string_view text, std::size_t limit)
-{
-    return !text.empty() && text.size() <= limit && std::ranges::all_of(text, [](unsigned char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-               (c >= '0' && c <= '9') || c == '_' || c == '-';
-    });
-}
-
 } // namespace
 
 bool RedditAccessConfigured(std::string_view accessMethod)
@@ -38,105 +28,78 @@ bool RedditAccessConfigured(std::string_view accessMethod)
         !Credentials("SCRIPTORIUM_REDDIT_USER_AGENT").empty();
 }
 
-std::vector<RedditPost> ParseRedditListing(const Json::Value& response)
+std::vector<std::pair<std::string, std::string>> RedditApiHeaders()
 {
-    if (!response.isObject()) throw std::runtime_error("Invalid Reddit response.");
-    const auto& listing = response["data"];
-    if (!listing.isObject() || !listing["children"].isArray()) throw std::runtime_error("Expected a Reddit listing.");
-    std::vector<RedditPost> posts;
-    for (const auto& child : listing["children"])
-    {
-        if (posts.size() == 25) break;
-        if (!child.isObject() || child["kind"] != "t3" || !child["data"].isObject()) continue;
-        const auto& data = child["data"];
-        if (!data["id"].isString() || !data["subreddit"].isString() || !data["title"].isString() ||
-            !data["author"].isString() || !data["created_utc"].isNumeric()) continue;
-        const auto timestamp = data["created_utc"].asDouble();
-        if (timestamp < 0 || timestamp > 4102444800.0 || data["over_18"] == true) continue;
-        posts.push_back({data["id"].asString(), data["subreddit"].asString(), data["title"].asString(),
-            data["author"].asString(), data["link_flair_text"].isString() ? data["link_flair_text"].asString() : "",
-            static_cast<std::int64_t>(timestamp)});
-    }
-    return posts;
+    return {{"Accept", "application/json"},
+        {"Authorization", "Bearer " + Credentials("SCRIPTORIUM_REDDIT_ACCESS_TOKEN")},
+        {"User-Agent", Credentials("SCRIPTORIUM_REDDIT_USER_AGENT")}};
 }
 
-RedditTransport MakeRedditTransport()
+namespace {
+const std::regex RedditPublicationUrl(R"(https://(?:www\.)?reddit\.com/r/([a-z0-9_]{3,21})/comments/([a-z0-9]{1,12})(?:/[a-z0-9_-]+)?/?(?:[?#].*)?)", std::regex::icase);
+std::string LowerImport(std::string value)
 {
-    return [](const SearchRequest& search, AnalysisDeadline deadline, std::stop_token stop) -> RedditSearchCandidates {
-        if (search.accessMethod == "offline") throw RetrieverFailure({RetrievalCode::Unavailable, "Reddit is offline."});
-        if (search.accessMethod == "devvit") return SearchDevvit(search, deadline, stop);
-        if (!RedditAccessConfigured(search.accessMethod)) throw std::runtime_error("Reddit Official API credentials are not configured.");
-        if (!Word(search.subreddit, 21) || (!search.author.empty() && !Word(search.author, 32)))
-            throw std::runtime_error("Invalid subreddit or Reddit author.");
-        const auto now = AnalysisClock::now();
-        const auto seconds = std::chrono::duration<double>(deadline - now).count();
-        if (seconds <= 0)
-            throw std::runtime_error("Reddit search is rate limited. Try again shortly.");
+    std::ranges::transform(value, value.begin(), [](unsigned char c) { return std::tolower(c); });
+    return value;
+}
+}
 
-        std::string query;
-        for (const char c : search.query)
-        {
-            // Prevent the title from creating additional Reddit search operators.
-            if (c == '\\' || c == '"') query += '\\';
-            query += c;
-        }
-        query = query.empty() ? "" : "title:\"" + query + "\"";
-        if (!search.author.empty()) query += (query.empty() ? "author:" : " author:") + search.author;
-
-        const bool api = search.accessMethod == "official_api";
+ImportProvider MakeRedditImportProvider()
+{
+    return {"reddit", "Reddit", [](auto host, const auto& url) {
+        if (host != "reddit.com" && host != "www.reddit.com") return UrlMatch::None;
+        return std::regex_match(url, RedditPublicationUrl) ? UrlMatch::Supported : UrlMatch::PlatformOnly;
+    }, [](const std::string& url, const Retrieve& retrieve, std::stop_token stop, const ImportAnalysisContext& context) {
+        if (!RedditAccessConfigured("official_api"))
+            throw RetrieverFailure({RetrievalCode::AuthenticationRequired, "Configure authorized Reddit API credentials."});
+        std::smatch match;
+        if (!std::regex_match(url, match, RedditPublicationUrl))
+            throw ImportFailure("unsupported_resource", "Enter a Reddit post URL.");
+        const auto subreddit = LowerImport(match[1].str());
+        const auto id = LowerImport(match[2].str());
         RetrieverRequest request;
-        request.url = std::string(api ? "https://oauth.reddit.com" : "https://www.reddit.com") +
-            "/r/" + search.subreddit + "/search/?q=" + EncodeQuery(query) +
-            "&restrict_sr=on&type=link&limit=25&sort=relevance";
-        request.deadline = std::min(deadline, now + std::chrono::seconds(12));
+        request.url = "https://oauth.reddit.com/api/info?id=t3_" + id;
+        request.headers = RedditApiHeaders();
+        request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
         request.cancellation = stop;
         request.maxBytes = 1024 * 1024;
-        request.headers.emplace_back("Accept", api ? "application/json" : "text/html");
-        if (!RedditUsesBrowserReadiness(search.retriever))
-            request.headers.emplace_back("User-Agent", api ? Credentials("SCRIPTORIUM_REDDIT_USER_AGENT") : "Scriptorium/0.1 (authorized discovery)");
-        if (api) request.headers.emplace_back("Authorization", "Bearer " + Credentials("SCRIPTORIUM_REDDIT_ACCESS_TOKEN"));
-        if (RedditUsesBrowserReadiness(search.retriever))
-        {
-            if (api)
-                throw RetrieverFailure({RetrievalCode::UnsupportedCapability, "Use an HTTP retriever for the Reddit Official API."});
-            request.readiness = RedditSearchReadiness();
-            request.interactionScope = search.interactionScope;
-            request.onHumanWait = search.onHumanWait;
-        }
-        if (!api) request.inspectDocument = ClassifyRedditDocument;
-        if (!search.retrieve) throw std::runtime_error("Selected retriever unavailable.");
-        const auto result = search.retrieve(request);
-        if (const auto* error = std::get_if<RetrieverError>(&result)) throw RetrieverFailure(*error);
-        const auto& reply = std::get<RetrieverResponse>(result);
-        if (!api)
-        {
-            std::string contentType = "(missing)";
-            for (const auto& [name, value] : reply.headers)
-                if (name == "content-type")
-                {
-                    const auto semicolon = value.find(';');
-                    const auto type = value.substr(0, semicolon);
-                    if (type.size() < 80 && type.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.-+") == std::string::npos)
-                        contentType = type;
-                }
-            try { return ParseRedditWeb(reply.renderedHtml ? *reply.renderedHtml : reply.body); }
-            catch (const RetrieverFailure& error)
-            {
-                throw RetrieverFailure({error.Error().code,
-                    std::string(error.what()) + " HTTP=" + std::to_string(reply.status) + "; content-type=" + contentType + ".",
-                    reply.status});
-            }
-            catch (const std::exception& error)
-            {
-                throw std::runtime_error(std::string(error.what()) + " HTTP=" +
-                    std::to_string(reply.status) + "; content-type=" + contentType + ".");
-            }
-        }
+        request.maxRequests = 1;
+        request.maxRedirects = 0;
+        auto response = retrieve(request);
+        if (const auto* failure = std::get_if<RetrieverError>(&response)) throw RetrieverFailure(*failure);
         Json::Value json;
-        Json::Reader reader;
-        if (!reader.parse(reply.body, json, false)) throw std::runtime_error("Invalid Reddit response.");
-        return ParseRedditListing(json);
-    };
+        if (!Json::Reader().parse(std::get<RetrieverResponse>(response).body, json, false) ||
+            !json.isObject() || !json["data"].isObject() || !json["data"]["children"].isArray())
+            throw RetrieverFailure({RetrievalCode::InvalidResponse, "Could not read Reddit publication metadata."});
+        for (const auto& entry : json["data"]["children"])
+        {
+            if (!entry.isObject() || entry["kind"] != "t3" || !entry["data"].isObject()) continue;
+            const auto& post = entry["data"];
+            if (post["id"] != id || !post["subreddit"].isString() || LowerImport(post["subreddit"].asString()) != subreddit ||
+                post["subreddit_type"] != "public" || post["over_18"] != false || !post["removed_by_category"].isNull() ||
+                !post["title"].isString() || post["title"].asString().empty() || !post["author"].isString() ||
+                post["author"].asString().empty() || post["author"] == "[deleted]") continue;
+            PublicationMetadata result;
+            result.providerType = "reddit";
+            result.externalId = id;
+            result.canonicalUrl = "https://www.reddit.com/r/" + subreddit + "/comments/" + id + "/";
+            result.title = post["title"].asString();
+            result.authors.push_back(post["author"].asString());
+            if (context.model)
+            {
+                RedditStoryRequest story{id, result.canonicalUrl, subreddit, result.title, result.authors.front()};
+                const auto blocks = post["selftext"].isString()
+                    ? RedditNarrativeBlocks(post["selftext"].asString()) : std::vector<std::string>{};
+                const auto verdict = ClassifyRedditStory(story, result.title, Json::Value(Json::arrayValue),
+                    blocks, context.model, context.limits, stop);
+                if (stop.stop_requested()) throw RetrieverFailure({RetrievalCode::Cancelled, "Story analysis cancelled."});
+                if (verdict.classification != StoryClassification::Story)
+                    throw ImportFailure("story_not_verified", "The configured model could not verify narrative fiction in this post.");
+            }
+            return result;
+        }
+        throw RetrieverFailure({RetrievalCode::NotFound, "Reddit did not return matching public post metadata."});
+    }, [](const SourceSettings& settings) { return settings.accessMethod == "official_api" || settings.accessMethod == "devvit"; }};
 }
 
 } // namespace Scriptorium

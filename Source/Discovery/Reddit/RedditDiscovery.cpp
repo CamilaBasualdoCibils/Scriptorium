@@ -6,6 +6,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 
@@ -19,9 +20,8 @@ public:
     bool Submit(std::function<void(std::stop_token)> job)
     {
         std::lock_guard lock(mutex_);
-        if (busy_) return false;
-        busy_ = true;
-        job_ = std::move(job);
+        if (jobs_.size() == 4) return false;
+        jobs_.push_back(std::move(job));
         ready_.notify_one();
         return true;
     }
@@ -34,20 +34,17 @@ private:
         while (!stop.stop_requested())
         {
             std::unique_lock lock(mutex_);
-            if (!ready_.wait(lock, stop, [this] { return static_cast<bool>(job_); })) return;
-            auto job = std::move(job_);
-            job_ = {};
+            if (!ready_.wait(lock, stop, [this] { return !jobs_.empty(); })) return;
+            auto job = std::move(jobs_.front());
+            jobs_.pop_front();
             lock.unlock();
             job(stop);
-            lock.lock();
-            busy_ = false;
         }
     }
 
     std::mutex mutex_;
     std::condition_variable_any ready_;
-    std::function<void(std::stop_token)> job_;
-    bool busy_{};
+    std::deque<std::function<void(std::stop_token)>> jobs_;
     std::jthread worker_;
 };
 
@@ -71,6 +68,8 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                     return complete(std::nullopt, "Could not read inference settings.");
                 auto model = ResolveSearchModel(providers, reason);
                 if (!model) return complete(ProviderSearchPage{{}, false, std::move(reason), true}, {});
+                if (request.searchInferenceId && model->providerId != *request.searchInferenceId)
+                    return complete(ProviderSearchPage{{}, false, "The selected discovery inference provider is unavailable for Searching.", true}, {});
                 auto* executor = worker.get();
                 if (!worker->Submit([executor, inferenceWorker, request, complete, model = std::move(*model)](std::stop_token stop) {
                     std::stop_source cancellation;
@@ -80,6 +79,7 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                     const auto token = cancellation.get_token();
                     try
                     {
+                        if (token.stop_requested()) return complete(std::nullopt, "Reddit search cancelled.");
                         AnalysisLimits limits;
                         limits.timeout = std::chrono::seconds(std::min(120u, model.timeoutSeconds));
                         const auto started = AnalysisClock::now();
@@ -101,6 +101,7 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                             const auto token = cancellation.get_token();
                             try
                             {
+                                if (token.stop_requested()) return complete(std::nullopt, "Reddit search cancelled.");
                                 auto transport = [&posts](const SearchRequest&, AnalysisDeadline, std::stop_token) { return posts; };
                                 complete(DiscoverReddit(request, transport, MakeOllamaAnalysisModel(model, token), limits, token), {});
                             }
