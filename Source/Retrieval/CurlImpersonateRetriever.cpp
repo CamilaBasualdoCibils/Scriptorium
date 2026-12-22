@@ -64,8 +64,8 @@ RetrieverResult RetrieveWithImpersonateHelper(const RetrieverRequest& request, b
         return RetrieverError{RetrievalCode::Unavailable, "Cannot initialize helper process."};
     const int inputAction = posix_spawn_file_actions_adddup2(&actions, fileno(input.get()), STDIN_FILENO);
     const int outputAction = posix_spawn_file_actions_adddup2(&actions, fileno(output.get()), STDOUT_FILENO);
-    const int errorAction = posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-    if (inputAction || outputAction || errorAction)
+    // Sanitized spdlog diagnostics use inherited stderr; stdout remains private.
+    if (inputAction || outputAction)
     {
         posix_spawn_file_actions_destroy(&actions);
         return RetrieverError{RetrievalCode::Unavailable, "Cannot configure helper process."};

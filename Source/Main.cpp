@@ -3,10 +3,12 @@
 #include <trantor/utils/Logger.h>
 
 #include "Configuration.h"
+#include "Settings/RetrievalSettingsJson.h"
 #include "Persistence/ContentStore/FilesystemContentStore.h"
 #include "Persistence/DatabaseService.h"
 #include "Server/SourceSettingsController.h"
 #include "Server/SearchController.h"
+#include "Server/CatalogController.h"
 #include "Server/InteractionController.h"
 #include "Providers/RoyalRoad/RoyalRoadSearch.h"
 #include "Providers/Reddit/RedditDiscovery.h"
@@ -55,6 +57,18 @@ private:
 bool IsApi(std::string_view path)
 {
     return path == "/api" || path.starts_with("/api/");
+}
+
+// Log stable API families because path parameters can contain session handles.
+std::string_view ApiFamily(std::string_view path)
+{
+    if (!path.starts_with("/api/v1/")) return "unknown";
+    path.remove_prefix(8);
+    const auto category = path.substr(0, path.find('/'));
+    for (const std::string_view family : {"health", "imports", "catalog", "library", "search",
+                                         "sources", "providers", "retrievers", "settings", "interactions"})
+        if (category == family) return family;
+    return "unknown";
 }
 
 bool IsFrontendRoute(std::string_view path)
@@ -113,6 +127,7 @@ int Run(int argc, char** argv)
     TemporaryDirectory temporaryDirectory(config.cachePath);
     DatabaseService database(config.database.path);
     const SourceSettingsController sourceSettings(database.Client());
+    CatalogController catalog(database.Client());
     const SearchController search(database.Client(), {{"royalroad", MakeRoyalRoadSearch()},
         {"reddit", MakeRedditDiscovery(database.Client())}});
     const InferenceSettingsController inferenceSettings(database.Client());
@@ -120,6 +135,16 @@ int Run(int argc, char** argv)
     auto& app = drogon::app();
     app.setUploadPath(temporaryDirectory.Path().string());
     app.addListener(host, port);
+
+    app.registerPreSendingAdvice([](const drogon::HttpRequestPtr& request, const drogon::HttpResponsePtr& response) {
+        if (!IsApi(request->path())) return;
+        const auto family = ApiFamily(request->path());
+        const auto status = static_cast<int>(response->statusCode());
+        spdlog::trace("API {} {} completed with HTTP {}", request->methodString(), family, status);
+        if ((family == "sources" || family == "settings") && status >= 200 && status < 300 &&
+            (request->method() == drogon::Post || request->method() == drogon::Put || request->method() == drogon::Delete))
+            spdlog::info("Settings update completed (area {}, method {})", family, request->methodString());
+    });
 
     app.registerHandler("/api/v1/health",
         [](const drogon::HttpRequestPtr&, std::function<void(const drogon::HttpResponsePtr&)>&& callback)
@@ -135,12 +160,13 @@ int Run(int argc, char** argv)
     // Reserve the entire API namespace before Drogon can attempt static serving.
     // When running API-only, prevent its default document root from serving files.
     app.registerPreRoutingAdvice(
-        [hasFrontend, &sourceSettings, &inferenceSettings, &search](const drogon::HttpRequestPtr& request,
+        [hasFrontend, &sourceSettings, &inferenceSettings, &search, &catalog](const drogon::HttpRequestPtr& request,
                       drogon::AdviceCallback&& respond, drogon::AdviceChainCallback&& next)
         {
             const auto& path = request->path();
             if (IsApi(path))
             {
+                spdlog::trace("API {} {} received", request->methodString(), ApiFamily(path));
                 if (path == "/api/v1/retrievers")
                 {
                     if (request->method() != drogon::Get) return respond(Error(drogon::k405MethodNotAllowed, true));
@@ -153,15 +179,20 @@ int Run(int argc, char** argv)
                         item["available"] = descriptor.available;
                         item["http"] = descriptor.http;
                         item["category"] = std::string(descriptor.category);
+                        item["retrievalFields"] = RetrievalSchema(RetrievalFields);
+                        item["transportFields"] = descriptor.category == "HTTP" ? RetrievalSchema(CurlFields) : Json::Value(Json::arrayValue);
                         item["javascript"] = descriptor.javascript;
                         item["renderedDom"] = descriptor.renderedDom;
                         item["pageReadiness"] = descriptor.pageReadiness;
+                        item["documentOnly"] = descriptor.documentOnly;
+                        item["ordinaryHttpIdentity"] = descriptor.ordinaryHttpIdentity;
                         item["sessions"] = descriptor.sessions;
                         entries.append(std::move(item));
                     }
                     return respond(drogon::HttpResponse::newHttpJsonResponse(entries));
                 }
                 if (sourceSettings.Handle(request, respond)) return;
+                if (catalog.Handle(request, respond)) return;
                 if (HandleInteraction(request, respond)) return;
                 if (path == "/api/v1/search" || path.starts_with("/api/v1/search/")) return search.Handle(request, respond);
                 if (path == "/api/v1/settings/inference") return inferenceSettings.Handle(request, respond);
@@ -209,10 +240,18 @@ int Run(int argc, char** argv)
 
 int main(int argc, char** argv)
 {
-    spdlog::set_level(spdlog::level::info);
-    spdlog::flush_on(spdlog::level::err);
+#ifdef SCRIPTORIUM_DEBUG_LOGGING
+    constexpr auto logLevel = spdlog::level::trace;
+#else
+    constexpr auto logLevel = spdlog::level::info;
+#endif
+    spdlog::set_level(logLevel);
+    spdlog::flush_on(logLevel);
+    // Framework trace output can contain raw HTTP headers and route parameters.
+    // First-party trace messages use explicitly selected, safe fields.
     trantor::Logger::enableSpdLog(spdlog::default_logger());
     trantor::Logger::setLogLevel(trantor::Logger::kInfo);
+    spdlog::info("Scriptorium logging at {} level", spdlog::level::to_string_view(logLevel));
     try
     {
         return Scriptorium::Run(argc, argv);

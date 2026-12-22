@@ -47,8 +47,8 @@ void InferenceSettingsController::Handle(const HttpRequestPtr& request, const Ad
             return Error(respond, k500InternalServerError, "Inference settings could not be read.");
         Respond(respond, body, k200OK);
     };
-    const auto failure = [respond](const orm::DrogonDbException& error) {
-        spdlog::error("Inference settings database operation failed: {}", error.base().what());
+    const auto failure = [respond](const orm::DrogonDbException&) {
+        spdlog::error("Inference settings database operation failed.");
         Error(respond, k500InternalServerError, "Inference settings database operation failed.");
     };
 

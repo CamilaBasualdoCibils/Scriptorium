@@ -2,7 +2,9 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
   const response = await fetch(path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(typeof body?.error === 'string' ? body.error : `Request failed (${response.status}).`);
+    const detail = typeof body?.error === 'string' ? body.error
+      : typeof body?.message === 'string' ? body.message : '';
+    throw new Error(detail ? `HTTP ${response.status}: ${detail}` : `Request failed (HTTP ${response.status}).`);
   }
   return response.status === 204 ? undefined as T : response.json();
 }

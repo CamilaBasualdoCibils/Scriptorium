@@ -2,6 +2,7 @@
 #include "Retrieval/RetrieverWire.h"
 #include "Retrieval/DomainPolicy.h"
 #include "Retrieval/PageReadinessWire.h"
+#include "Retrieval/RetrievalLogging.h"
 
 #include <atomic>
 #include <cstdio>
@@ -153,6 +154,12 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
         ~CleanupInteraction() { if (id) manager.Finish(*id, HumanInteractionState::Failed); }
     } cleanup{interactions, interaction};
     const std::filesystem::path profileDirectory(profile.path);
+    const auto admittedRequests = [&] {
+        unsigned count{};
+        std::ifstream input(profileDirectory / "requests-used");
+        if (!(input >> count) || count > request.maxRequests) return 0u;
+        return count;
+    };
     const auto beginInteraction = [&]() {
         if (interaction) return true;
         if (!request.interactionScope) return false;
@@ -196,8 +203,10 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
             StopRenderer(pid);
             while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
             const bool cancelled = request.cancellation.stop_requested();
-            return RetrieverError{cancelled ? RetrievalCode::Cancelled : RetrievalCode::Timeout,
+            RetrieverError error{cancelled ? RetrievalCode::Cancelled : RetrievalCode::Timeout,
                 cancelled ? "Chromium retrieval cancelled." : "Chromium retrieval timed out."};
+            error.requestsUsed = admittedRequests();
+            return error;
         }
         if (interaction)
         {
@@ -233,6 +242,7 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
                     {
                         document = std::get<RetrieverResponse>(std::move(mapped));
                         if (request.inspectDocument) failure = request.inspectDocument(*document);
+                        if (failure) failure->requestsUsed = document->requestsUsed;
                         approved = !failure;
                     }
                     if (failure && failure->code == RetrievalCode::VerificationRequired && beginInteraction())
@@ -344,7 +354,11 @@ RetrieverResult Render(const std::filesystem::path& executable, const RetrieverR
             return RetrieverError{RetrievalCode::ResponseTooLarge, "Rendered HTML exceeds the response budget."};
         auto mapped = MapHttpResponse(std::move(response), false);
         if (auto* page = std::get_if<RetrieverResponse>(&mapped); page && request.inspectDocument && !document)
-            if (auto failure = request.inspectDocument(*page)) return *failure;
+            if (auto failure = request.inspectDocument(*page))
+            {
+                failure->requestsUsed = page->requestsUsed;
+                return *failure;
+            }
         if (interaction && std::holds_alternative<RetrieverResponse>(mapped))
         {
             interactions.Finish(*interaction, HumanInteractionState::Completed);
@@ -371,9 +385,12 @@ ChromiumRetriever::ChromiumRetriever(bool fixture) : fixture_(fixture) {}
 
 RetrieverResult ChromiumRetriever::Retrieve(const RetrieverRequest& request) const
 {
+    if (request.allowRedirect)
+        return RetrieverError{RetrievalCode::UnsupportedCapability, "Chromium cannot execute a caller-defined redirect policy."};
     for (const auto& [name, value] : request.headers)
-        if ((name != "Accept" && name != "accept") || value.find_first_of("\r\n") != std::string::npos)
-            return RetrieverError{RetrievalCode::UnsupportedCapability, "Chromium accepts only an optional Accept header; navigation uses native browser headers."};
+        if ((name != "Accept" && name != "accept" &&
+             !(request.documentOnly && name == "User-Agent")) || value.find_first_of("\r\n") != std::string::npos)
+            return RetrieverError{RetrievalCode::UnsupportedCapability, "Chromium accepts only supported document headers."};
     if (request.method != "GET" || !request.body.empty() || request.revalidate)
         return RetrieverError{RetrievalCode::UnsupportedCapability, "Chromium supports ordinary GET documents."};
 #ifdef SCRIPTORIUM_CHROMIUM
@@ -395,12 +412,15 @@ RetrieverResult ChromiumRetriever::Retrieve(const RetrieverRequest& request) con
     const auto started = std::chrono::steady_clock::now();
     if (request.readiness && !DecodePageReadiness(EncodePageReadiness(*request.readiness)))
         return RetrieverError{RetrievalCode::InvalidRequest, "Invalid browser readiness rules."};
-    if (!request.maxRequests || !request.maxBytes || request.maxBytes > 16 * 1024 * 1024)
-        return RetrieverError{RetrievalCode::InvalidRequest, "Invalid browser retrieval budget."};
+    if (!request.maxRequests)
+        return RetrieverError{RetrievalCode::RequestBudgetExceeded, "Browser request budget exhausted."};
+    if (!request.maxBytes || request.maxBytes > 16 * 1024 * 1024)
+        return RetrieverError{RetrievalCode::InvalidRequest, "Invalid browser response budget."};
     const auto origin = BrowserNetwork::ParseOrigin(request.url);
     if (!origin) return RetrieverError{RetrievalCode::InvalidRequest, "Invalid browser origin."};
-    DomainPolicy::Lease lease(origin->host, fixture_);
+    DomainPolicy::Lease lease(origin->host, fixture_, request.requestInterval);
     if (!lease) return RetrieverError{RetrievalCode::RateLimited, "Domain retrieval is busy or rate limited."};
+    LogRetrievalConfiguration("Chromium native navigation", request);
     auto rendered = Render(executable, request, fixture_);
     if (const auto* error = std::get_if<RetrieverError>(&rendered); error && error->retryAfter)
         lease.Backoff(*error->retryAfter);

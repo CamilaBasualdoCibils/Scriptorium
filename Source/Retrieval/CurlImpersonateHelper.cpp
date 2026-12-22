@@ -1,4 +1,5 @@
 #include "RetrieverWire.h"
+#include "RetrievalProcessLogging.h"
 
 #include <iostream>
 #include <memory>
@@ -6,6 +7,7 @@
 int main()
 {
     using namespace Scriptorium;
+    ConfigureRetrievalProcessLogging();
     // Bound the private IPC input before invoking any native transport.
     std::string input;
     char bytes[8192];

@@ -4,6 +4,7 @@
 
 #include "include/cef_app.h"
 #include "Retrieval/RetrieverWire.h"
+#include "Retrieval/RetrievalProcessLogging.h"
 #include "Retrieval/PageReadinessWire.h"
 #include <iostream>
 #include <unistd.h>
@@ -41,6 +42,7 @@ int RunChromium(int argc, char** argv)
     const auto child = CefExecuteProcess(arguments, app, nullptr);
     if (child >= 0) return child;
     if (argc != 2 || geteuid() == 0) return 1;
+    Scriptorium::ConfigureRetrievalProcessLogging();
 
     std::string html;
     char buffer[8192];
@@ -66,12 +68,16 @@ int RunChromium(int argc, char** argv)
     settings.log_severity = LOGSEVERITY_ERROR;
     CefString(&settings.log_file) = std::string(argv[1]) + "/cef.log";
     CefString(&settings.root_cache_path) = argv[1];
+    if (request.documentOnly)
+        for (const auto& [name, value] : request.headers)
+            if (name == "User-Agent") CefString(&settings.user_agent) = value;
     if (!CefInitialize(arguments, settings, app, nullptr)) return 1;
 
     CefRefPtr<ChromiumClient> client = new ChromiumClient(std::move(request), argv[1], std::move(*readiness), message["inspectDocument"].asBool());
     CefWindowInfo window;
     window.SetAsWindowless(0);
     CefBrowserSettings browserSettings;
+    if (request.documentOnly) browserSettings.javascript = STATE_DISABLED;
     auto browser = CefBrowserHost::CreateBrowserSync(window, client, address, browserSettings, nullptr, nullptr);
     if (browser) CefRunMessageLoop();
     const bool succeeded = client->Succeeded();

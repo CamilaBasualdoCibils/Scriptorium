@@ -95,6 +95,8 @@ struct SearchSourceStatus {
     std::string accessMethod{"public_web"};
     std::string errorCode;
     DevvitConnection devvit;
+    RetrievalOptions retrieval;
+    RetrieverOptions transports;
 };
 
 struct SearchResponse {

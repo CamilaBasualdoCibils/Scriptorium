@@ -1,6 +1,8 @@
 #include "OllamaSearch.h"
 #include "Network/DiscoveryHttp.h"
 
+#include <spdlog/spdlog.h>
+
 #include <drogon/HttpClient.h>
 #include <algorithm>
 #include <regex>
@@ -49,6 +51,7 @@ bool IsOllamaSearchModelReady(const SearchModel& settings, std::stop_token stop)
     auto request = drogon::HttpRequest::newHttpJsonRequest(body);
     request->setMethod(drogon::Post);
     request->setPath("/api/show");
+    spdlog::debug("Checking Ollama search model readiness");
     const auto [status, reply] = WaitForDiscoveryHttp(client, request, std::min(5u, settings.timeoutSeconds), stop);
     if (status != drogon::ReqResult::Ok || !reply || reply->statusCode() != drogon::k200OK ||
         reply->body().size() > 1024 * 1024) return false;
@@ -84,7 +87,10 @@ AnalysisModel MakeOllamaAnalysisModel(SearchModel settings, std::stop_token stop
         auto request = drogon::HttpRequest::newHttpJsonRequest(body);
         request->setMethod(drogon::Post);
         request->setPath("/api/chat");
+        spdlog::debug("Sending Ollama analysis request ({} messages)", messages.size());
         const auto [status, reply] = WaitForDiscoveryHttp(client, request, std::min<double>(settings.timeoutSeconds, remaining), stop);
+        spdlog::trace("Ollama analysis response received (transport {}, HTTP {})",
+                      static_cast<int>(status), reply ? static_cast<int>(reply->statusCode()) : 0);
         if (status != drogon::ReqResult::Ok || !reply || reply->statusCode() != drogon::k200OK ||
             reply->body().size() > 32000)
             throw std::runtime_error("Ollama search request failed");

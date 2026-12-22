@@ -39,3 +39,11 @@ if(TARGET scriptorium_chromium)
     add_test(NAME RetrievalChromium COMMAND scriptorium_test_Retrieval chromium)
     set_tests_properties(RetrievalChromium PROPERTIES TIMEOUT 60)
 endif()
+
+add_executable(scriptorium_test_Catalog CatalogTests.cpp
+    "${PROJECT_SOURCE_DIR}/Source/Catalog/ImportService.cpp"
+    "${PROJECT_SOURCE_DIR}/Source/Server/CatalogController.cpp"
+)
+target_link_libraries(scriptorium_test_Catalog PRIVATE scriptorium_storage scriptorium_discovery Threads::Threads)
+add_test(NAME Catalog COMMAND scriptorium_test_Catalog "${PROJECT_SOURCE_DIR}")
+set_tests_properties(Catalog PROPERTIES TIMEOUT 120)

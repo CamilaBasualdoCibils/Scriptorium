@@ -17,7 +17,7 @@ const settingsNavigation = [
 
 const navigation = [
   { label: 'Dashboard', path: '/' },
-  { label: 'Library', path: '/library' },
+  { label: 'My Library', path: '/library' },
   { label: 'Activity', path: '/activity' },
 ] as const;
 

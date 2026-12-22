@@ -177,7 +177,8 @@ private:
             auto parsed = ParseOrigin(target);
             if (method != "GET" || origin_.scheme != "http" || !parsed || parsed->Base() != origin_.Base())
             {
-                Write(fd, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                // Deny locally by closing the bridge. Never manufacture an
+                // HTTP response that could be mistaken for an origin status.
                 return;
             }
             auto path = target.substr(target.find("://")+3);

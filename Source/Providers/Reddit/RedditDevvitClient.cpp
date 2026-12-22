@@ -1,4 +1,5 @@
 #include "RedditDevvitClient.h"
+#include "Providers/SourceProviderRegistry.h"
 #include <algorithm>
 #include <regex>
 
@@ -30,7 +31,8 @@ Json::Value Criteria(const SearchRequest& search)
 }
 Json::Value Call(const SearchRequest& search, std::string_view route, const Json::Value& data, AnalysisDeadline deadline, std::stop_token stop)
 {
-    if (search.retriever != "curl" || !search.retrieve || !ValidDevvitEndpoint(search.devvit.endpoint) || !ValidDevvitToken(search.devvit.token))
+    const auto* descriptor = FindRetriever(search.retriever);
+    if (!descriptor || !FindSourceProvider("reddit")->SupportsRetriever("devvit", *descriptor) || !search.retrieve || !ValidDevvitEndpoint(search.devvit.endpoint) || !ValidDevvitToken(search.devvit.token))
         throw RetrieverFailure({RetrievalCode::AuthenticationRequired, "Approved Devvit endpoint and managed token are required."});
     RetrieverRequest request;
     request.url = search.devvit.endpoint + std::string(route);

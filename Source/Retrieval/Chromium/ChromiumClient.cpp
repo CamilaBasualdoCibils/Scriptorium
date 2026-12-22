@@ -11,6 +11,8 @@
 #include <thread>
 #include <cstring>
 #include "Retrieval/RetrieverWire.h"
+#include "Retrieval/RetrievalLogging.h"
+#include <spdlog/spdlog.h>
 #include "Retrieval/PageReadinessWire.h"
 #include <libxml/HTMLparser.h>
 #include <libxml/xpath.h>
@@ -126,7 +128,13 @@ void ChromiumClient::PublishDocument(const Scriptorium::RetrieverResult& result)
 void ChromiumClient::Fail(Scriptorium::RetrieverError error)
 {
     std::lock_guard lock(responseMutex_);
-    if (!error_) { error_ = std::move(error); PublishDocument(*error_); }
+    if (!error_)
+    {
+        error.requestsUsed = requests_.load();
+        error.responseBytes = bytes_.load();
+        error_ = std::move(error);
+        PublishDocument(*error_);
+    }
 }
 
 CefRefPtr<CefResourceRequestHandler> ChromiumClient::GetResourceRequestHandler(CefRefPtr<CefBrowser>,
@@ -141,27 +149,62 @@ CefResourceRequestHandler::ReturnValue ChromiumClient::OnBeforeResourceLoad(CefR
 {
     const auto origin = Scriptorium::BrowserNetwork::ParseOrigin(request->GetURL().ToString());
     const bool main = request->GetResourceType() == RT_MAIN_FRAME;
+    if (request_.documentOnly && !main) return RV_CANCEL;
+    if (request_.documentOnly && request->GetURL().ToString() != request_.url)
+    {
+        Fail({Scriptorium::RetrievalCode::RedirectDenied, "Browser navigation is outside the approved document."});
+        return RV_CANCEL;
+    }
+    if (request_.documentOnly && requests_.load() != 0)
+    {
+        Fail({Scriptorium::RetrievalCode::RequestBudgetExceeded, "Browser document request budget exhausted."});
+        return RV_CANCEL;
+    }
     if (!origin || origin->Base() != origin_ || request->GetMethod() != "GET" || request->GetResourceType() == RT_FAVICON)
     {
         if (main) Fail({Scriptorium::RetrievalCode::AccessDenied, "Browser navigation is outside the allowed scope."});
         return RV_CANCEL;
     }
-    if (++requests_ > request_.maxRequests)
+    if (requests_.load() >= request_.maxRequests)
     {
         if (main) Fail({Scriptorium::RetrievalCode::RequestBudgetExceeded, "Browser request budget exhausted."});
         return RV_CANCEL;
     }
+    ++requests_;
+    spdlog::log(main ? spdlog::level::info : spdlog::level::trace,
+                "Chromium {} {} (request {}/{}, {})", request->GetMethod().ToString(),
+                Scriptorium::RetrievalLogUrl(request->GetURL().ToString()), requests_.load(),
+                request_.maxRequests, main ? "main document" : "subresource");
+    const auto stagedCount = profile_ / "requests-used-staged";
+    {
+        std::ofstream output(stagedCount);
+        output << requests_.load();
+    }
+    std::error_code countError;
+    std::filesystem::rename(stagedCount, profile_ / "requests-used", countError);
     if (activeRequests_.insert(request->GetIdentifier()).second) ++pending_;
     ++resourceRevision_;
     if (main)
     {
         std::lock_guard lock(responseMutex_);
         document_ = {};
+        document_.requestsUsed = requests_.load();
         document_.effectiveUrl = request->GetURL().ToString();
         for (const auto& [name, value] : request_.headers)
             if (name == "Accept" || name == "accept") request->SetHeaderByName(name, value, true);
     }
     return RV_CONTINUE;
+}
+
+void ChromiumClient::OnResourceRedirect(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
+    CefRefPtr<CefRequest> request, CefRefPtr<CefResponse> response, CefString& newUrl)
+{
+    if (!request_.documentOnly || request->GetResourceType() != RT_MAIN_FRAME) return;
+    Scriptorium::RetrieverError error{Scriptorium::RetrievalCode::RequestBudgetExceeded,
+        "Document redirect requires parent approval.", response->GetStatus()};
+    error.requestsUsed = requests_.load();
+    error.redirectTarget = newUrl.ToString();
+    Fail(std::move(error));
 }
 
 bool ChromiumClient::OnResourceResponse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>,
@@ -171,6 +214,7 @@ bool ChromiumClient::OnResourceResponse(CefRefPtr<CefBrowser>, CefRefPtr<CefFram
     std::lock_guard lock(responseMutex_);
     document_.effectiveUrl = request->GetURL().ToString();
     document_.status = response->GetStatus();
+    document_.requestsUsed = requests_.load();
     document_.headers.clear();
     CefResponse::HeaderMap headers;
     response->GetHeaderMap(headers);
@@ -263,7 +307,7 @@ bool ChromiumClient::OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> f
     CefRefPtr<CefRequest> request, bool, bool)
 {
     const auto url = request->GetURL().ToString();
-    return !frame->IsMain() || request->GetMethod() != "GET" ||
+    return (request_.documentOnly && url != request_.url) || !frame->IsMain() || request->GetMethod() != "GET" ||
         (request->GetTransitionType() & TT_SOURCE_MASK) == TT_FORM_SUBMIT ||
         (!url.starts_with("https://") && !url.starts_with("http://"));
 }
@@ -295,6 +339,7 @@ std::optional<Scriptorium::RetrieverError> ChromiumClient::InspectSnapshot(const
     Json::Value snapshot;
     {
         std::lock_guard lock(responseMutex_);
+        document_.requestsUsed = requests_.load();
         snapshot = Scriptorium::EncodeResult(document_);
     }
     snapshot["renderedHtml"] = markup;
@@ -393,6 +438,7 @@ void ChromiumClient::ObserveMarkup(CefRefPtr<CefBrowser> browser, std::uint64_t 
     {
         std::lock_guard lock(responseMutex_);
         if (error_) return;
+        document_.requestsUsed = requests_.load();
         auto result = Scriptorium::EncodeResult(document_);
         result["renderedHtml"] = std::move(markup);
         std::cout << Json::writeString(Json::StreamWriterBuilder{}, result) << std::flush;

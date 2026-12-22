@@ -58,7 +58,6 @@ void ValidateSourceSettings(SourceSettings& settings)
         settings.accessMethod = "offline";
     if (settings.providerType == "reddit" && settings.accessMethod == "devvit")
     {
-        settings.retriever = "curl";
         Trim(settings.devvit.endpoint);
         if (settings.devvit.endpoint.ends_with('/')) settings.devvit.endpoint.pop_back();
         if (!ValidDevvitEndpoint(settings.devvit.endpoint) ||
@@ -73,10 +72,13 @@ void ValidateSourceSettings(SourceSettings& settings)
     if (!requirements) throw std::invalid_argument("Invalid access method.");
     const auto* retriever = FindRetriever(settings.retriever);
     if (!retriever) throw std::invalid_argument("Unknown retriever.");
-    if (!retriever->Supports(*requirements))
+    if (!provider->SupportsRetriever(settings.accessMethod, *retriever))
         throw std::invalid_argument("The selected retriever does not support this source access method.");
-    if (!retriever->available && settings.accessMethod != "offline")
+    if (!retriever->available && settings.enabled && settings.accessMethod != "offline")
         throw std::invalid_argument("The selected retriever is unavailable.");
+    if (settings.retrieval.maxAttempts && settings.retrieval.maxHTTPRequests &&
+        *settings.retrieval.maxAttempts > *settings.retrieval.maxHTTPRequests)
+        throw std::invalid_argument("Maximum attempts cannot exceed maximum HTTP requests.");
     Trim(settings.name);
     if (settings.name.empty()) throw std::invalid_argument("Source name is required.");
     ValidateText(settings.name, 200, "Source name must be at most 200 UTF-8 bytes with no control characters.");

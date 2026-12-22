@@ -19,11 +19,17 @@ struct SourceProviderDescriptor {
   bool searchImplemented;
   std::optional<RetrievalRequirements> officialApi;
 
+  bool SupportsRetriever(std::string_view accessMethod, const RetrieverDescriptor& retriever) const
+  {
+    const auto requirements = Requirements(accessMethod);
+    return requirements && retriever.Supports(*requirements);
+  }
+
   std::optional<RetrievalRequirements> Requirements(std::string_view accessMethod) const
   {
     if (type == "reddit" && accessMethod == "offline") return RetrievalRequirements{.http = false};
-    if (type == "reddit" && accessMethod == "devvit") return RetrievalRequirements{.authenticatedHttp = true};
-    if (accessMethod == "public_web") return RetrievalRequirements{};
+    if (type == "reddit" && accessMethod == "devvit") return RetrievalRequirements{.authenticatedHttp = true, .ordinaryHttpIdentity = true};
+    if (accessMethod == "public_web") return RetrievalRequirements{.documentOnly = type == "ao3"};
     if (accessMethod == "official_api") return officialApi;
     return std::nullopt;
   }
@@ -31,7 +37,7 @@ struct SourceProviderDescriptor {
 
 inline constexpr std::array SourceProviders{
     SourceProviderDescriptor{"ao3", "Archive of Our Own", true,
-                             SourceSearchScope::Platform, false, false, false},
+                             SourceSearchScope::Platform, false, true, false},
     SourceProviderDescriptor{"royalroad", "Royal Road", true,
                              SourceSearchScope::Platform, false, false, true},
     SourceProviderDescriptor{"reddit", "Reddit", true,

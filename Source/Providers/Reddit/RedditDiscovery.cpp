@@ -113,7 +113,7 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                     }
                     catch (const RetrieverFailure& error)
                     {
-                        spdlog::warn("Reddit discovery failed ({}): {}", RetrievalCodeName(error.Error().code), error.what());
+                        spdlog::warn("Reddit discovery failed ({})", RetrievalCodeName(error.Error().code));
                         ProviderSearchPage failure;
                         failure.warning = error.what();
                         failure.errorCode = RetrievalCodeName(error.Error().code);
@@ -121,7 +121,7 @@ ProviderSearchOperation MakeRedditDiscovery(drogon::orm::DbClient& client)
                     }
                     catch (const std::exception& error)
                     {
-                        spdlog::warn("Reddit discovery failed: {}", error.what());
+                        spdlog::warn("Reddit discovery failed before returning a result.");
                         return complete(std::nullopt, error.what());
                     }
                 })) complete(std::nullopt, "A Reddit search is already running. Try again shortly.");

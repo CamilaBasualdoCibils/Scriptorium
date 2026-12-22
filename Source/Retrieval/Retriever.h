@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PageReadiness.h"
+#include "RetrievalOptions.h"
 #include "Interactions/HumanInteractionManager.h"
 
 #include <chrono>
@@ -21,7 +22,7 @@ using Headers = std::vector<std::pair<std::string, std::string>>;
 enum class RetrievalCode {
     InvalidRequest, UnsupportedCapability, Unavailable, DnsFailure, ConnectionFailure, TlsFailure,
     Timeout, Cancelled, AuthenticationRequired, AccessDenied, RateLimited, VerificationRequired,
-    NotFound, UnexpectedHttpStatus, ResponseTooLarge, InvalidResponse, RequestBudgetExceeded, JavaScriptRequired
+    NotFound, UnexpectedHttpStatus, ResponseTooLarge, InvalidResponse, RequestBudgetExceeded, JavaScriptRequired, RedirectLimitExceeded, RedirectLoop, RedirectDenied
 };
 
 
@@ -31,6 +32,11 @@ struct RetrieverError {
     std::optional<long> status;
     std::optional<std::chrono::seconds> retryAfter;
     std::error_code underlying;
+    // HTTP attempts sent by cURL; admitted network requests for Chromium.
+    // An admitted request may fail before transmission.
+    unsigned requestsUsed{};
+    std::optional<std::string> redirectTarget;
+    std::size_t responseBytes{};
 };
 
 // Carries a typed provider-level retrieval failure through asynchronous discovery.
@@ -65,6 +71,12 @@ struct RetrieverRequest {
     std::optional<InteractionScope> interactionScope;
     std::function<void(std::chrono::milliseconds)> onHumanWait;
     bool requireRenderedDom{};
+    unsigned maxAttempts{1};
+    unsigned maxRedirects{3};
+    std::chrono::milliseconds requestInterval{};
+    std::chrono::milliseconds connectTimeout{};
+    std::function<bool(std::string_view)> allowRedirect;
+    bool documentOnly{};
 };
 
 struct RetrieverResponse {
@@ -93,6 +105,8 @@ struct RetrievalRequirements {
     bool renderedDom{};
     bool sessions{};
     bool pageReadiness{};
+    bool documentOnly{};
+    bool ordinaryHttpIdentity{};
 };
 
 struct RetrieverDescriptor {
@@ -106,12 +120,15 @@ struct RetrieverDescriptor {
     bool javascript{};
     bool renderedDom{};
     bool pageReadiness{};
+    bool documentOnly{};
+    bool ordinaryHttpIdentity{};
 
     constexpr bool Supports(const RetrievalRequirements& required) const
     {
         return (!required.http || http) && (!required.authenticatedHttp || authenticatedHttp) &&
             (!required.javascript || javascript) && (!required.renderedDom || renderedDom) &&
-            (!required.sessions || sessions) && (!required.pageReadiness || pageReadiness);
+            (!required.sessions || sessions) && (!required.pageReadiness || pageReadiness) &&
+            (!required.documentOnly || documentOnly) && (!required.ordinaryHttpIdentity || ordinaryHttpIdentity);
     }
 };
 
@@ -119,6 +136,9 @@ const std::vector<RetrieverDescriptor>& Retrievers();
 const RetrieverDescriptor* FindRetriever(std::string_view id);
 bool RetrieverAvailable(std::string_view id);
 Retrieve MakeRetriever(std::string_view id);
+Retrieve ConfigureRetriever(Retrieve retrieve, std::string_view id, const RetrievalOptions& options,
+                            const RetrieverOptions& transports);
+RetrieverResult RetrieveRestrictedDocument(const Retrieve& retrieve, const RetrieverRequest& request);
 Retrieve MakeCurlBackend(bool impersonate, bool allowLoopbackFixtures);
 Retrieve MakeCurlImpersonateRetriever(bool allowLoopbackFixtures = false);
 Retrieve MakeCurlRetriever(bool allowLoopbackFixtures = false);

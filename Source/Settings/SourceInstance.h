@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Retrieval/RetrievalOptions.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -24,6 +26,8 @@ struct SourceSettings {
     std::string retriever{"curl"};
     std::string accessMethod{"public_web"};
     DevvitConnection devvit;
+    RetrievalOptions retrieval;
+    RetrieverOptions transports;
 };
 
 struct SourceInstance {

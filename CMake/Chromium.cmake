@@ -39,13 +39,15 @@ if(SCRIPTORIUM_CHROMIUM)
     set(_cef_sources "${PROJECT_SOURCE_DIR}/Source/Retrieval/Chromium")
     find_package(jsoncpp CONFIG REQUIRED)
     find_package(LibXml2 CONFIG REQUIRED)
+    find_package(spdlog CONFIG REQUIRED)
     add_executable(scriptorium_chromium
         "${PROJECT_SOURCE_DIR}/Source/Retrieval/RetrieverWire.cpp"
         "${_cef_sources}/ChromiumSubprocess.cpp"
         "${_cef_sources}/ChromiumRuntime.cpp"
         "${_cef_sources}/ChromiumClient.cpp")
     target_include_directories(scriptorium_chromium PRIVATE "${CEF_ROOT}" "${PROJECT_SOURCE_DIR}/Source")
-    target_link_libraries(scriptorium_chromium PRIVATE JsonCpp::JsonCpp LibXml2::LibXml2 libcef_dll_wrapper "${CEF_ROOT}/Release/libcef.so" ${CEF_STANDARD_LIBS})
+    target_link_libraries(scriptorium_chromium PRIVATE spdlog::spdlog JsonCpp::JsonCpp LibXml2::LibXml2 libcef_dll_wrapper "${CEF_ROOT}/Release/libcef.so" ${CEF_STANDARD_LIBS})
+    target_compile_definitions(scriptorium_chromium PRIVATE $<$<CONFIG:Debug>:SCRIPTORIUM_DEBUG_LOGGING>)
     set(SCRIPTORIUM_CHROMIUM_DIR "${CMAKE_BINARY_DIR}/cef-runtime")
     set_target_properties(scriptorium_chromium PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${SCRIPTORIUM_CHROMIUM_DIR}"

@@ -9,7 +9,9 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 - Use C++20 for backend code and Drogon for HTTP handling and static frontend serving.
 - Use CMake for native compilation, build and install orchestration. Maintain a root CMakeLists.txt and CMakePresets.json.
 - Use vcpkg manifest mode for C++ dependencies, with a checked-in vcpkg.json and a real, immutable builtin-baseline. Use the vcpkg CMake toolchain from VCPKG_ROOT. Pin the vcpkg revision used for Docker and CI to the same baseline.
-- Use spdlog for all first-party C++ logging and enable Trantor’s spdlog integration for Drogon logs.
+- Use spdlog in new and changed backend code to record meaningful operation lifecycle events. Log significant starts and outcomes at info, decision points at debug, granular steps at trace, recoverable operational failures at warning, and internal failures at error.
+- Default first-party logs to trace in Debug and info in Release. Send Drogon and Trantor logs to the spdlog sink at info level to keep framework HTTP traces out of the output.
+- Log fixed stage names, safe identifiers, counts, timings, and status codes. Retrieval logs include the HTTP method and actual origin and path, with queries redacted. Exclude request or response bodies, publication prose, credentials, session and preview handles, URL credentials and query values, and raw challenge or browser interaction data.
 - Include Drogon with SQLite support, tomlplusplus for typed configuration, and OpenSSL for SHA-256 as native dependencies. Do not include llama.cpp or other inference runtimes by default; inference will use an optional external HTTP service. Check the package's exported CMake targets against the pinned port; use find_package and target_link_libraries rather than assuming target names.
 - Keep standard native dependencies in vcpkg. The user-authorized curl-impersonate exception uses a pinned ExternalProject build and a private helper process. Do not use vendored native source trees or Python environments to replace vcpkg. If a required port is unavailable, report the blocker before choosing an alternative.
 - Use React, TypeScript, Vite and Mantine on the frontend. npm is the JavaScript dependency manager; commit package-lock.json and use npm ci for reproducible builds.
@@ -40,19 +42,29 @@ Read README.md before implementing a task. Scriptorium is a modular, self-hostab
 
 - A source provider describes one publication platform. A source instance stores installation-wide preferences and platform settings. Allow multiple instances per provider and keep descriptor capabilities separate from runtime readiness.
 - Persist source instances through the SQLite repository and versioned API. Keep provider setting validation on the backend, and keep enabled and search inclusion preferences independent.
-- A search-included Reddit instance requires one subreddit. Store the bare subreddit name. Keep approved discovery and acquisition readiness separate. URL import remains a UI shell. Discovery reports actual provider availability separately from search preferences.
+- A search-included Reddit instance requires one subreddit. Store the bare subreddit name. Keep approved discovery and acquisition readiness separate. Discovery reports actual provider availability separately from search preferences.
 
 - Use the shared settings save and navigation warning UI on settings pages. Inference settings store external server configurations. The enabled flag is a preference and does not establish connectivity.
 
 - Reddit discovery uses Offline, API Access or Devvit Bot. Offline and migrated legacy Public Web sources issue no live requests. API Access retains its authorized credentials; Devvit Bot uses only standard cURL and an approved HTTPS installation endpoint with a managed token. Live discovery requires one explicit Searching permission on an eligible loopback Ollama provider. Keep model tools scoped to previously observed post metadata. Do not request Reddit prose or comments for discovery. Obtain publication bodies only for explicitly scoped, permitted story verification. Cross-provider title and author matching is provisional.
 
-- Keep access method requirements in the provider descriptor. Validate them against advertised retriever capabilities before saving or running a search. Keep page readiness rules out of user-editable settings. All retrievers must be source-independent; providers own selectors and document classification.
+- Keep access method requirements in the provider descriptor. Match the required capabilities as a subset of advertised retriever capabilities before saving or running a search. Display all matching retrievers, including unavailable matches as disabled options. Keep page readiness rules out of user-editable settings. All retrievers must be source-independent; providers own selectors and document classification.
 - Source network requests use the selected retriever through the discovery coordinator. Preserve typed failures, credential separation, and authorization requirements across access methods.
 - Classify platform verification pages in the source parser and surface a typed per-source failure. Never include raw challenge HTML or token values in diagnostics.
 
+- Keep common retrieval limits separate from per-transport overrides. Preserve dormant transport settings when switching retrievers. Apply compatible source overrides within the provider's constraints and the remaining operation budget.
+- Use the shared RobotsPolicyService for robots.txt retrieval and caching wherever a provider requires a robots policy. It uses a lightweight standard HTTP client independent of page-retriever selection. Evaluate rules for the actual identifying crawler product token and fail closed on policy retrieval errors.
+- Enforce redirect scope before sending each hop. Keep redirect, retry, and actual HTTP request accounting separate. Coordinate pacing and backoff across jobs targeting the same platform. Keep upstream HTTP status distinct from typed local failures.
+
+## Metadata catalog
+
+- Keep StoryID and PublicationID strongly typed and independent using the pinned Boost.UUID port. Identify external publications by provider and canonical external ID independently of source instances.
+- Keep AO3 URL import metadata-only. Use the enabled AO3 source with a compatible retriever, honor robots and access requirements, and commit only a validated, session-bound preview after explicit confirmation. Preserve canonical links, attribution and unknown metadata. Keep publication identity separate from the requested URL, and retrieve a valid submitted AO3 chapter path directly. Never use URL parameters to bypass gates.
+- Keep local catalog search independent of remote discovery and inference. Attach default local library membership to a StoryID. Do not persist incidental chapter bodies or infer work-to-work relationships from character tags or series order.
+
 ## Future boundaries (do not implement until requested)
 
-- Separate work identity from library membership and user-specific reading state. Do not assume that every catalog entry has local content.
+- Keep user-specific reading state separate from story identity and library membership. Do not assume that every catalog entry has local content.
 - Use work/chapter relationships and revision identities without imposing a single linear reading order.
 - Separate source providers, indexers, download clients, inference providers and import/export providers.
 - Treat source text and model output as untrusted data; sanitize content, validate structured inference responses and never silently rewrite the author's prose.

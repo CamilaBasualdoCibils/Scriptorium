@@ -85,16 +85,13 @@ export function PublicationSelection({ result, selected, onChange, onBack }: {
         const id = publicationId(candidate);
         return (
           <Card key={id} withBorder>
-            <Checkbox label={sourceLabels([candidate])} checked={selected.includes(id)}
+            <Checkbox label={`Show details for ${sourceLabels([candidate])}`} checked={selected.includes(id)}
               onChange={(event) => onChange(event.currentTarget.checked ? [...selected, id] : selected.filter((item) => item !== id))} />
-            <PublicationDetails candidate={candidate} />
+            {selected.includes(id) && <PublicationDetails candidate={candidate} />}
           </Card>
         );
       })}
-      <Group justify="space-between">
-        <Text size="sm" c="dimmed">{selected.length ? 'Import is not implemented yet.' : 'Select at least one publication.'}</Text>
-        <Button disabled>Continue</Button>
-      </Group>
+
     </Stack>
   );
 }

@@ -1,0 +1,115 @@
+.catalog-library {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mantine-spacing-md);
+  height: calc(100dvh - var(--app-shell-header-offset, 56px) - 2 * var(--app-shell-padding, 24px));
+  min-height: 24rem;
+}
+
+.library-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(8rem, 10rem) minmax(10rem, 13rem);
+  gap: var(--mantine-spacing-sm);
+}
+
+.library-grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px;
+}
+
+.library-card {
+  align-self: start;
+  min-width: 0;
+  padding: var(--mantine-spacing-xs);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  overflow-wrap: anywhere;
+}
+
+.library-card:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.library-card[aria-pressed='true'] {
+  border-color: var(--mantine-primary-color-filled);
+  box-shadow: inset 0 0 0 1px var(--mantine-primary-color-filled);
+}
+
+.catalog-cover {
+  aspect-ratio: 3 / 4;
+  width: 100%;
+  background: var(--mantine-color-default-hover);
+  border-radius: var(--mantine-radius-sm);
+  padding: var(--mantine-spacing-xs);
+}
+
+.catalog-cover-compact {
+  width: 5.5rem;
+  flex: 0 0 auto;
+}
+
+.catalog-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--mantine-spacing-md);
+}
+
+.catalog-details > .catalog-cover:not(.catalog-cover-compact) {
+  width: 9rem;
+}
+
+.catalog-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.catalog-summary {
+  white-space: pre-line;
+}
+
+.catalog-tag {
+  max-width: 100%;
+}
+
+.story-inspector {
+  flex: 0 1 42%;
+  display: flex;
+  flex-direction: column;
+  min-height: 10rem;
+  min-width: 0;
+}
+
+.story-inspector-expanded {
+  flex: 1;
+}
+
+.story-inspector-body {
+  min-height: 0;
+  overflow: auto;
+}
+
+.series-links {
+  list-style: none;
+}
+
+@media (max-width: 36em) {
+
+  .library-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .library-filters > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .story-inspector:not(.story-inspector-expanded) {
+    max-height: 52dvh;
+  }
+
+  .catalog-details {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

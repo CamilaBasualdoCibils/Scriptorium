@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Card, Group, Loader, Modal, SimpleGrid, Stack, Text, Title } from '@mantine/core';
 import type { FormEvent } from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { deleteSource, listProviders, listSources, saveSource, sourceError } from '../../../api/sources';
 import type { SourceInstance, SourceProvider, SourceSettings } from '../../../api/sources';
 import SourceEditor from './SourceEditor';
@@ -15,6 +15,12 @@ export default function SourcesPage() {
   const [pendingDelete, setPendingDelete] = useState<SourceInstance>();
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const saveErrorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!saveError) return;
+    saveErrorRef.current?.scrollIntoView({ block: 'nearest' });
+    saveErrorRef.current?.focus({ preventScroll: true });
+  }, [saveError]);
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
@@ -85,7 +91,7 @@ export default function SourcesPage() {
       </SettingsSaveBar>
       <form id="sources-settings" onSubmit={save}>
         <Stack>
-          {saveError && <Alert color="red" role="alert">{saveError}</Alert>}
+          {saveError && <Alert ref={saveErrorRef} tabIndex={-1} color="red" title="Could not save source settings" role="alert">{saveError}</Alert>}
           {editor && data && (
             <Card withBorder>
               <Stack>
@@ -150,7 +156,9 @@ export default function SourcesPage() {
                     {source.providerType === 'reddit' && (source.accessMethod === 'official_api' ? ' · API Access' : source.accessMethod === 'devvit' ? ' · Devvit Bot' : ' · Offline')}
                   </Text>
                   {source.searchAvailability === 'blocked' && <Text size="sm" c="orange">Search blocked. Check retrieval and access settings.</Text>}
-                  <Text size="sm">Acquisition: {provider?.implemented ? 'Unavailable' : 'Not implemented'}</Text>
+                  {source.providerType === 'ao3' ?
+                    <Text size="sm">Metadata import: {source.metadataImportReady ? 'Configured' : 'Unavailable'}</Text> :
+                    <Text size="sm">Acquisition: {provider?.implemented ? 'Unavailable' : 'Not implemented'}</Text>}
                   {provider?.requiresLlmParser && !source.parserProfileId &&
                     <Text size="sm" c="dimmed">Requires an LLM parser profile</Text>}
                   <Group gap="xs" mt="auto">

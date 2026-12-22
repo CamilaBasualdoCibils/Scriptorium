@@ -10,7 +10,7 @@ export default function RedditSettings({ settings, onChange }: {
     <>
       <Select label="Access method" allowDeselect={false} value={settings.accessMethod}
         data={[{value: 'offline', label: 'Offline'}, {value: 'official_api', label: 'API Access'}, {value: 'devvit', label: 'Devvit Bot'}]}
-        onChange={(value) => { if (value) onChange({ accessMethod: value, ...(value === 'devvit' || value === 'official_api' ? { retriever: 'curl' } : {}) }); }} />
+        onChange={(value) => { if (value) onChange({ accessMethod: value }); }} />
       <Text size="sm" c="dimmed">{settings.accessMethod === 'official_api'
         ? 'Approved OAuth bearer token and identifying user agent are configured in the backend environment.'
         : settings.accessMethod === 'devvit' ? 'Uses the approved Devvit external HTTPS endpoint via standard cURL.' : 'Offline. Legacy Public Web configurations require reconfiguration for live Reddit search.'}</Text>

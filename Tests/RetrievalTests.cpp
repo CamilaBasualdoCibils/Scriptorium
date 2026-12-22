@@ -1,7 +1,10 @@
 #include "Retrieval/Retriever.h"
+#include "Retrieval/RobotsPolicyService.h"
+#include "Retrieval/RetrievalLogging.h"
 #include "Retrieval/PageReadiness.h"
 #include "Retrieval/PageReadinessWire.h"
 #include "Providers/SourceProviderRegistry.h"
+#include "Providers/Ao3/Ao3SourceProvider.h"
 #include "Retrieval/Chromium/ChromiumRetriever.hpp"
 #include "Providers/Reddit/RedditSearch.h"
 #include "Providers/Reddit/RedditStory.h"
@@ -20,6 +23,7 @@
 #include <future>
 #include <barrier>
 #include <atomic>
+#include <fstream>
 
 
 namespace Scriptorium::Tests {
@@ -45,11 +49,18 @@ void Loopback(bool impersonate, bool chromium = false)
         close(listener);
         throw std::runtime_error("Cannot bind controlled HTTP test socket");
     }
+    std::ifstream workFile(std::filesystem::path(__FILE__).parent_path() / "Fixtures/Ao3/work.html");
+    std::string ao3Html{std::istreambuf_iterator<char>(workFile), {}};
+    Require(!ao3Html.empty(), "Could not load AO3 HTTP fixture");
+    for (std::size_t at = 0; (at = ao3Html.find("WORK_ID", at)) != std::string::npos;)
+        ao3Html.replace(at, 7, "64099456");
+    std::atomic_uint forbiddenRequests{}, documentFinalRequests{}, chapterRequests{}, parentRequests{};
     std::atomic_bool slowStarted{};
     std::atomic_bool subresourceRequested{};
     std::atomic_bool nativeBrowserRequest{};
     std::atomic_bool challengeProbe{};
-    std::jthread server([listener, &slowStarted, &subresourceRequested, &nativeBrowserRequest, &challengeProbe, port = ntohs(address.sin_port)](std::stop_token stop) {
+    unsigned retryRequests = 0;
+    std::jthread server([listener, &slowStarted, &subresourceRequested, &nativeBrowserRequest, &challengeProbe, &retryRequests, &forbiddenRequests, &documentFinalRequests, &chapterRequests, &parentRequests, &ao3Html, port = ntohs(address.sin_port)](std::stop_token stop) {
         while (!stop.stop_requested())
         {
             pollfd ready{listener, POLLIN, 0};
@@ -74,6 +85,20 @@ void Loopback(bool impersonate, bool chromium = false)
                 reply = "HTTP/1.1 " + status + " Fixture\r\n" +
                     (status == "429" ? "Retry-After: 2\r\n" : "") +
                     "Content-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+            else if (input.starts_with("GET /chain ") || input.starts_with("GET /loop ") ||
+                input.starts_with("GET /missing-location "))
+            {
+                reply = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close\r\n";
+                if (input.starts_with("GET /chain ")) reply += "Location: redirect\r\n";
+                if (input.starts_with("GET /loop ")) reply += "Location: /loop\r\n";
+                reply += "\r\n";
+            }
+            else if (input.starts_with("GET /retry "))
+            {
+                reply = ++retryRequests == 1
+                    ? "HTTP/1.1 502 Temporary\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    : "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             }
             else if (input.starts_with("GET /render "))
             {
@@ -170,10 +195,34 @@ void Loopback(bool impersonate, bool chromium = false)
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
             }
+            else if (input.starts_with("GET /works/64099456/chapters/164463898 "))
+            {
+                ++chapterRequests;
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " +
+                    std::to_string(ao3Html.size()) + "\r\nConnection: close\r\n\r\n" + ao3Html;
+            }
+            else if (input.starts_with("GET /works/64099456 "))
+            {
+                ++parentRequests;
+                reply = "HTTP/1.1 302 Found\r\nLocation: /works/64099456/chapters/164463898\r\n"
+                    "Content-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+            else if (input.starts_with("GET /document-redirect "))
+                reply = "HTTP/1.1 302 Found\r\nLocation: /document-final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            else if (input.starts_with("GET /document-final "))
+            {
+                ++documentFinalRequests;
+                const std::string body = "<html><body><p>Scoped document</p></body></html>";
+                reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: " + std::to_string(body.size()) +
+                    "\r\nConnection: close\r\n\r\n" + body;
+            }
             else if (input.starts_with("GET /redirect "))
                 reply = "HTTP/1.1 302 Found\r\nLocation: /binary\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            else if (input.starts_with("GET /forbidden "))
+            else if (input.starts_with("GET /forbidden ") || input.starts_with("GET /robots.txt "))
+            {
+                ++forbiddenRequests;
                 reply = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            }
             else if (input.starts_with("POST /echo ") && input.find("payload") != std::string_view::npos &&
                      input.find("X-Fixture: yes") != std::string_view::npos)
                 reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
@@ -194,6 +243,46 @@ void Loopback(bool impersonate, bool chromium = false)
     request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     request.url = origin + "/redirect";
     const auto retrieve = impersonate ? MakeCurlImpersonateRetriever(true) : MakeCurlRetriever(true);
+    const auto checkAo3Chapter = [&](const Retrieve& native) {
+        constexpr std::string_view ao3Origin = "https://archiveofourown.org";
+        constexpr std::string_view submitted = "https://archiveofourown.org/works/64099456/chapters/164463898";
+        const auto work = DetectAo3Work(std::string(submitted));
+        Require(work && work->retrievalUrl == submitted &&
+                work->canonicalUrl == "https://archiveofourown.org/works/64099456", "Incorrect chapter identity");
+        Ao3SourceProvider provider([](const RetrieverRequest& policy) -> RetrieverResult {
+            return RetrieverResponse{200, {}, "User-agent: *\nDisallow: /private\n", policy.url};
+        });
+        RetrievalOptions options;
+        options.maxHTTPRequests = 1;
+        options.maxRedirects = 0;
+        options.maxAttempts = 1;
+        options.timeoutMs = 300000;
+        options.maxResponseMiB = 3;
+        RetrieverOptions transports;
+        transports.curl.connectTimeoutMs = 300000;
+        transports.impersonate.connectTimeoutMs = 300000;
+        const auto mapped = [&](const RetrieverRequest& approved) -> RetrieverResult {
+            Require(approved.url.starts_with(ao3Origin), "Fixture received an unapproved origin");
+            Require(approved.deadline > std::chrono::steady_clock::now() + std::chrono::seconds(290) &&
+                    approved.deadline <= std::chrono::steady_clock::now() + std::chrono::minutes(5) &&
+                    (chromium || approved.connectTimeout.count() == 300000),
+                    "Five-minute timeout settings did not reach the native retrieval");
+            auto local = approved;
+            local.url = origin + approved.url.substr(ao3Origin.size());
+            local.allowRedirect = {};
+            // Only the controlled fixture endpoint is contacted.
+            auto result = native(local);
+            if (auto* response = std::get_if<RetrieverResponse>(&result))
+                response->effectiveUrl = std::string(ao3Origin) + response->effectiveUrl.substr(origin.size());
+            return result;
+        };
+        const auto metadata = provider.Analyze(*work,
+            ConfigureRetriever(mapped, chromium ? "chromium" : impersonate ? "curl-impersonate" : "curl", options, transports),
+            {}, options);
+        Require(metadata.canonicalUrl == work->canonicalUrl && metadata.title == "Orbit of Paper" &&
+                chapterRequests == 1 && parentRequests == 0,
+                "Controlled HTTP chapter metadata retrieval requested its parent or lost identity");
+    };
     if (chromium)
     {
         const ChromiumRetriever browser(true);
@@ -202,6 +291,69 @@ void Loopback(bool impersonate, bool chromium = false)
         privateRequest.url = "http://127.0.0.2:" + std::to_string(ntohs(address.sin_port)) + "/private";
         Require(ExpectBrowserError(productionBrowser.Retrieve(privateRequest), privateRequest.url).code ==
             RetrievalCode::AccessDenied, "Native browser accepted a private destination outside fixture mode");
+        RetrieverRequest policy;
+        policy.url = origin + "/robots.txt";
+        policy.documentOnly = true;
+        policy.maxRequests = 1;
+        policy.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        policy.headers = {{"Accept", "text/plain"}, {"User-Agent", std::string(MetadataCrawlerUserAgent)}};
+        const auto realDenied = ExpectBrowserError(browser.Retrieve(policy), "robots 403");
+        Require(realDenied.code == RetrievalCode::AccessDenied && realDenied.status == 403 &&
+                realDenied.requestsUsed == 1 && forbiddenRequests == 1,
+                "Real HTTP 403 did not preserve one admitted request");
+        policy.maxRequests = 0;
+        const auto localDenied = ExpectBrowserError(browser.Retrieve(policy), "zero budget");
+        Require(localDenied.code == RetrievalCode::RequestBudgetExceeded && !localDenied.status &&
+                localDenied.requestsUsed == 0 && forbiddenRequests == 1,
+                "Local zero budget was reported as upstream denial or contacted fixture");
+        RetrieverRequest scoped;
+        scoped.url = origin + "/document-redirect";
+        scoped.documentOnly = true;
+        scoped.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        scoped.headers = {{"Accept", "text/html"}, {"User-Agent", "Scriptorium fixture"}};
+        scoped.allowRedirect = [&](std::string_view target) { return target == origin + "/document-final"; };
+        scoped.maxRequests = 1;
+        const auto exhausted = ExpectBrowserError(RetrieveRestrictedDocument(
+            [&](const RetrieverRequest& hop) { return browser.Retrieve(hop); }, scoped), "one request budget");
+        Require(exhausted.code == RetrievalCode::RequestBudgetExceeded && exhausted.status == 302 &&
+                exhausted.requestsUsed == 1 && documentFinalRequests == 0,
+                "Redirect budget contacted its target or invented a 403");
+        auto normalBudget = scoped;
+        normalBudget.documentOnly = false;
+        normalBudget.allowRedirect = {};
+        normalBudget.headers.clear();
+        const auto normalExhausted = ExpectBrowserError(browser.Retrieve(normalBudget), "full-page redirect budget");
+        Require(normalExhausted.code == RetrievalCode::RequestBudgetExceeded && !normalExhausted.status &&
+                normalExhausted.requestsUsed == 1 && documentFinalRequests == 0,
+                "Full-page redirect escaped the browser request budget");
+        scoped.maxRequests = 4;
+        RetrievalOptions browserOptions;
+        browserOptions.maxHTTPRequests = 4;
+        browserOptions.maxRedirects = 0;
+        browserOptions.maxAttempts = 1;
+        browserOptions.requestIntervalMs = 2000;
+        browserOptions.timeoutMs = 10000;
+        const Retrieve navigate = [&](const RetrieverRequest& logical) {
+            return RetrieveRestrictedDocument([&](const RetrieverRequest& hop) {
+                Require(hop.maxRequests == 1 && hop.maxAttempts == 1 && hop.maxRedirects == 0 &&
+                        hop.deadline <= logical.deadline, "Chromium navigation escaped parent logical limits");
+                return browser.Retrieve(hop);
+            }, logical);
+        };
+        std::this_thread::sleep_for(std::chrono::milliseconds(2100)); // New source interval applies to previous admitted request too.
+        scoped.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        const auto disabledRedirect = ExpectBrowserError(ConfigureRetriever(navigate, "chromium", browserOptions, {})(scoped),
+                                                        "configured zero redirects");
+        Require(disabledRedirect.code == RetrievalCode::RedirectLimitExceeded &&
+            disabledRedirect.requestsUsed == 1 && documentFinalRequests == 0, "Chromium ignored configured redirect limit");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+        browserOptions.maxRedirects = 1;
+        scoped.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        const auto document = ConfigureRetriever(navigate, "chromium", browserOptions, {})(scoped);
+        if (const auto* error = std::get_if<RetrieverError>(&document)) throw std::runtime_error(error->message);
+        Require(std::get<RetrieverResponse>(document).body.find("Scoped document") != std::string::npos &&
+                std::get<RetrieverResponse>(document).requestsUsed == 2, "Scoped Chromium navigation failed");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2100));
         request.url = origin + "/render";
         request.readiness = PageReadinessPolicy{{{false, {
             {ReadinessKind::ElementPresent, {}, "main[id=generated]"},
@@ -219,7 +371,7 @@ void Loopback(bool impersonate, bool chromium = false)
         Require(!subresourceRequested, "Chromium escaped the network namespace");
         request.url = origin + "/forbidden";
         const auto denied = ExpectBrowserError(browser.Retrieve(request), request.url);
-        Require(denied.code == RetrievalCode::AccessDenied && denied.status == 403,
+        Require(denied.code == RetrievalCode::AccessDenied && denied.status == 403 && denied.requestsUsed == 1 && forbiddenRequests == 2,
             "Chromium did not preserve the main HTTP denial");
         request.url = origin + "/render";
         request.method = "POST";
@@ -370,8 +522,18 @@ void Loopback(bool impersonate, bool chromium = false)
         request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         Require(ExpectBrowserError(browser.Retrieve(request), request.url).code == RetrievalCode::Timeout,
             "Hung Chromium page ignored the request deadline");
+        checkAo3Chapter([&](const RetrieverRequest& hop) { return browser.Retrieve(hop); });
         return;
     }
+    auto scoped = request;
+    scoped.url = origin + "/document-redirect";
+    scoped.documentOnly = true;
+    scoped.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    scoped.allowRedirect = [&](std::string_view target) { return target == origin + "/document-final"; };
+    const auto document = retrieve(scoped);
+    if (const auto* error = std::get_if<RetrieverError>(&document)) throw std::runtime_error(error->message);
+    Require(std::get<RetrieverResponse>(document).requestsUsed == 2, "Scoped HTTP redirect count incorrect");
+    request.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     auto classificationRequest = request;
     classificationRequest.url = origin + "/challenge-fixture";
     classificationRequest.inspectDocument = ClassifyRedditDocument;
@@ -394,7 +556,7 @@ void Loopback(bool impersonate, bool chromium = false)
     request.headers.clear();
     request.body.clear();
     request.url = origin + "/unsafe";
-    Require(std::get<RetrieverError>(retrieve(request)).code == RetrievalCode::AccessDenied, "External-origin redirect accepted");
+    Require(std::get<RetrieverError>(retrieve(request)).code == RetrievalCode::RedirectDenied, "External-origin redirect accepted");
     request.url = origin + "/binary";
     request.maxBytes = 2;
     Require(std::get<RetrieverError>(retrieve(request)).code == RetrievalCode::ResponseTooLarge, "Response bound ignored");
@@ -403,6 +565,31 @@ void Loopback(bool impersonate, bool chromium = false)
     Require(std::get<RetrieverError>(retrieve(request)).code == RetrievalCode::RequestBudgetExceeded, "Redirect budget ignored");
     request.maxRequests = 3;
     request.maxBytes = 1024;
+    request.url = origin + "/chain";
+    request.maxRedirects = 1;
+    const auto hopLimit = std::get<RetrieverError>(retrieve(request));
+    Require(hopLimit.code == RetrievalCode::RedirectLimitExceeded && hopLimit.requestsUsed == 2 &&
+            hopLimit.status == 302, "Redirect hops were not counted separately");
+    request.maxRedirects = 2;
+    Require(std::get<RetrieverResponse>(retrieve(request)).requestsUsed == 3, "Multi-hop redirect count was wrong");
+    request.url = origin + "/loop";
+    const auto loop = std::get<RetrieverError>(retrieve(request));
+    Require(loop.code == RetrievalCode::RedirectLoop && loop.requestsUsed == 1, "Redirect loop was sent twice");
+    request.url = origin + "/missing-location";
+    Require(std::get<RetrieverError>(retrieve(request)).code == RetrievalCode::InvalidResponse, "Missing Location accepted");
+    request.url = origin + "/retry";
+    request.maxAttempts = 2;
+    Require(std::get<RetrieverResponse>(retrieve(request)).requestsUsed == 2, "Transient GET did not retry exactly once");
+    request.maxAttempts = 1;
+    if (!impersonate)
+    {
+        request.url = origin + "/redirect";
+        request.allowRedirect = [](std::string_view) { return false; };
+        const auto denied = std::get<RetrieverError>(retrieve(request));
+        Require(denied.code == RetrievalCode::RedirectDenied && denied.requestsUsed == 1,
+                "Request was sent before navigation policy approval");
+        request.allowRedirect = {};
+    }
     for (const auto& [status, code] : std::array{
         std::pair{401, RetrievalCode::AuthenticationRequired},
         std::pair{403, RetrievalCode::AccessDenied},
@@ -446,6 +633,7 @@ void Loopback(bool impersonate, bool chromium = false)
     const auto& rateLimit = std::get<RetrieverError>(limited);
     Require(rateLimit.code == RetrievalCode::RateLimited && rateLimit.retryAfter == std::chrono::seconds(2),
             "Real Retry-After handling failed");
+    checkAo3Chapter(retrieve);
 
 }
 
@@ -507,6 +695,56 @@ void Run()
     Require(publicWeb && official && curlDescriptor->Supports(*publicWeb) &&
         chromiumDescriptor->Supports(*publicWeb) && curlDescriptor->Supports(*official) &&
         !chromiumDescriptor->Supports(*official), "Reddit access modes expose the wrong compatible retrievers");
+    const auto* ao3 = FindSourceProvider("ao3");
+    const auto* royalRoad = FindSourceProvider("royalroad");
+    const auto* impersonateDescriptor = FindRetriever("curl-impersonate");
+    Require(ao3 && royalRoad && impersonateDescriptor, "Missing provider or retriever descriptor");
+    for (const auto* retriever : {curlDescriptor, impersonateDescriptor, chromiumDescriptor})
+        Require(ao3->SupportsRetriever("public_web", *retriever) &&
+                royalRoad->SupportsRetriever("public_web", *retriever), "Public source excluded a compatible retriever");
+    RetrieverDescriptor future = *chromiumDescriptor;
+    future.id = "future";
+    future.sessions = true;
+    Require(ao3->SupportsRetriever("public_web", future), "Extra capabilities excluded a future retriever");
+    future.documentOnly = false;
+    Require(!ao3->SupportsRetriever("public_web", future) &&
+            royalRoad->SupportsRetriever("public_web", future), "Missing required capability accepted");
+    Require(reddit->SupportsRetriever("devvit", *curlDescriptor) &&
+            !reddit->SupportsRetriever("devvit", *impersonateDescriptor), "Devvit access policy changed");
+    RetrievalOptions configured;
+    configured.maxHTTPRequests = 6;
+    configured.maxRedirects = 0;
+    configured.maxAttempts = 2;
+    configured.timeoutMs = 750;
+    configured.maxResponseMiB = 1;
+    RetrieverOptions transport;
+    transport.curl.connectTimeoutMs = 450;
+    transport.impersonate.connectTimeoutMs = 100;
+    RetrieverRequest constrained;
+    constrained.maxRequests = 2;
+    constrained.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    const auto originalDeadline = constrained.deadline;
+    const auto check = [&](const RetrieverRequest& outbound) -> RetrieverResult {
+        Require(outbound.maxRequests == 2 && outbound.maxAttempts == 2 && outbound.maxRedirects == 0 &&
+                outbound.maxBytes == 1024 * 1024 && outbound.connectTimeout.count() == 450 &&
+                outbound.deadline < originalDeadline, "Source configuration did not compose with provider limits");
+        return RetrieverResponse{};
+    };
+    ConfigureRetriever(check, "curl", configured, transport)(constrained);
+    configured.requestIntervalMs = 2500;
+    constrained.documentOnly = true;
+    ConfigureRetriever([&](const RetrieverRequest& outbound) -> RetrieverResult {
+        Require(outbound.maxRequests == 2 && outbound.maxAttempts == 2 &&
+            outbound.maxRedirects == 0 && outbound.maxBytes == 1024 * 1024 &&
+            outbound.requestInterval.count() == 2500 && outbound.connectTimeout.count() == 0 &&
+            outbound.deadline < originalDeadline, "Chromium document retrieval ignored configured options");
+        return RetrieverResponse{};
+    }, "chromium", configured, transport)(constrained);
+    ConfigureRetriever([&](const RetrieverRequest& outbound) -> RetrieverResult {
+        Require(outbound.connectTimeout.count() == 100 && outbound.requestInterval.count() == 2500,
+                "cURL Impersonate selected the wrong transport settings");
+        return RetrieverResponse{};
+    }, "curl-impersonate", configured, transport)(constrained);
     RetrieverRequest browserOnly;
     browserOnly.readiness = PageReadinessPolicy{};
     Require(std::get<RetrieverError>(MakeCurlRetriever()(browserOnly)).code == RetrievalCode::UnsupportedCapability,
@@ -519,6 +757,80 @@ void Run()
     Require(!curlDescriptor->Supports(rendered) && chromiumDescriptor->Supports(rendered),
         "Rendered content was not restricted to capable retrievers");
 
+    Require(RetrievalLogUrl("https://archiveofourown.org/works/64099456") ==
+                "https://archiveofourown.org/works/64099456" &&
+            RetrievalLogUrl("https://example.org:8443/path?token=secret#fragment") ==
+                "https://example.org:8443/path?[redacted]" &&
+            RetrievalLogUrl("https://user:secret@example.org/path").find("secret") == std::string::npos &&
+            RetrievalLogUrl("https://example.org/path\nsecret") == "[invalid URL]",
+            "Retrieval URL diagnostics exposed sensitive fields or modified a public path");
+    const RobotsPolicy rules("User-agent: *\nDisallow: /private\n"
+        "User-agent: OtherBot\nDisallow: /\n"
+        "User-agent: sCrIpToRiUm\nDisallow: /works/*?*secret\nDisallow: /encoded/%7Euser\n"
+        "User-agent: Scriptorium\nDisallow: /blocked\nAllow: /blocked/public\n"
+        "Disallow: /tie\nAllow: /tie\nDisallow: /exact$\n");
+    Require(rules.Allows(MetadataCrawlerToken, "/private") &&
+            !rules.Allows(MetadataCrawlerToken, "/works/1?secret") &&
+            !rules.Allows(MetadataCrawlerToken, "/encoded/~user") &&
+            !rules.Allows(MetadataCrawlerToken, "/blocked") &&
+            rules.Allows(MetadataCrawlerToken, "/blocked/public") &&
+            rules.Allows(MetadataCrawlerToken, "/tie") &&
+            !rules.Allows(MetadataCrawlerToken, "/exact") &&
+            rules.Allows(MetadataCrawlerToken, "/exactly") &&
+            !rules.Allows("DifferentCrawler", "/private"), "Robots group matching or path precedence failed");
+    unsigned policyRequests = 0;
+    RobotsPolicyService policies([&](const RetrieverRequest& outbound) -> RetrieverResult {
+        ++policyRequests;
+        Require(outbound.maxRequests == 1 && outbound.maxRedirects == 0 &&
+                !outbound.documentOnly && outbound.headers.back().second == MetadataCrawlerUserAgent,
+                "Robots retrieval did not use independent bounded HTTP settings");
+        if (outbound.url == "https://limited.example/robots.txt")
+            return MapHttpResponse({429, {{"retry-after", "1"}}, {}, outbound.url}, false);
+        if (outbound.url == "https://denied.example/robots.txt")
+        {
+            RetrieverError failure{RetrievalCode::AccessDenied, "Fixture denial", 403};
+            failure.requestsUsed = 1;
+            return failure;
+        }
+        return RetrieverResponse{200, {}, "User-agent: *\nDisallow: /private\n", outbound.url};
+    });
+    const auto policyDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const auto first = policies.Get("https://fixture.example", policyDeadline, {});
+    const auto cached = policies.Get("https://fixture.example", policyDeadline, {});
+    Require(first.requestsUsed == 1 && cached.requestsUsed == 0 && first.policy == cached.policy &&
+            policyRequests == 1 && !cached.policy->Allows(MetadataCrawlerToken, "/private"),
+            "Robots service did not share its policy cache");
+    for (const bool cachedFailure : {false, true})
+    {
+        try { policies.Get("https://denied.example", policyDeadline, {}); throw std::runtime_error("Robots 403 allowed"); }
+        catch (const RetrieverFailure& error)
+        {
+            Require(error.Error().code == RetrievalCode::AccessDenied &&
+                    error.Error().requestsUsed == (cachedFailure ? 0u : 1u) &&
+                    error.Error().status == (cachedFailure ? std::nullopt : std::optional<long>(403)),
+                    "Robots denial lost status or confused a cached failure with a fresh response");
+        }
+    }
+    Require(policyRequests == 2, "Cached robots denial triggered another HTTP request");
+    for (const bool cachedFailure : {false, true})
+    {
+        try { policies.Get("https://limited.example", policyDeadline, {}); throw std::runtime_error("Robots 429 allowed"); }
+        catch (const RetrieverFailure& error)
+        {
+            Require(error.Error().code == RetrievalCode::RateLimited && error.Error().retryAfter == std::chrono::seconds(1) &&
+                    error.Error().status == (cachedFailure ? std::nullopt : std::optional<long>(429)),
+                    "Robots 429 did not honor short Retry-After or report cached cooldown");
+        }
+    }
+    Require(policyRequests == 3, "Cached robots 429 triggered another HTTP request");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    try { policies.Get("https://limited.example", policyDeadline, {}); throw std::runtime_error("Robots 429 allowed"); }
+    catch (const RetrieverFailure& error)
+    {
+        Require(error.Error().status == 429 && policyRequests == 4, "Robots 429 cache outlasted upstream Retry-After");
+    }
+
+
     for (const auto& [status, expected] : std::array{
         std::pair{401L, RetrievalCode::AuthenticationRequired},
         std::pair{403L, RetrievalCode::AccessDenied},
@@ -529,8 +841,13 @@ void Run()
         const auto result = MapHttpResponse({status, {{"retry-after", "15"}}, {}}, false);
         const auto& error = std::get<RetrieverError>(result);
         Require(error.code == expected && error.status == status &&
-                error.retryAfter == std::chrono::seconds(15), "HTTP mapping lost error metadata");
+                error.retryAfter == std::chrono::seconds(15) && error.requestsUsed == 1, "HTTP mapping lost error metadata");
     }
+    const auto pastRetryDate = std::get<RetrieverError>(MapHttpResponse(
+        {429, {{"retry-after", "Wed, 21 Oct 2015 07:28:00 GMT"}}}, false));
+    Require(pastRetryDate.retryAfter == std::chrono::seconds(0), "Expired Retry-After date should have no remaining delay");
+    const auto invalidRetry = std::get<RetrieverError>(MapHttpResponse({429, {{"retry-after", "invalid"}}}, false));
+    Require(!invalidRetry.retryAfter, "Malformed Retry-After was treated as a valid duration");
     Require(std::holds_alternative<RetrieverResponse>(MapHttpResponse({304}, true)), "Conditional 304 rejected");
     Require(std::holds_alternative<RetrieverError>(MapHttpResponse({304}, false)), "Unconditional 304 accepted");
     RetrieverRequest request;

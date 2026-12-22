@@ -19,7 +19,8 @@ public:
     void List(Completion complete) const;
     void Get(SourceInstanceId id, Completion complete) const;
     void Create(const SourceSettings& settings, Completion complete) const;
-    void Update(SourceInstanceId id, const SourceSettings& settings, Completion complete) const;
+    void Update(SourceInstanceId id, const SourceSettings& settings, Completion complete,
+                bool updateRetrieval = true, bool updateCurl = true, bool updateImpersonate = true) const;
     void Delete(SourceInstanceId id, Completion complete) const;
 
 private:

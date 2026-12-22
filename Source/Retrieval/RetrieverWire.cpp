@@ -80,6 +80,11 @@ Json::Value EncodeRequest(const RetrieverRequest& request, bool fixture)
         request.deadline.time_since_epoch()).count());
     json["maxBytes"] = Json::UInt64(request.maxBytes);
     json["maxRequests"] = request.maxRequests;
+    json["maxAttempts"] = request.maxAttempts;
+    json["maxRedirects"] = request.maxRedirects;
+    json["intervalMs"] = Json::Int64(request.requestInterval.count());
+    json["connectMs"] = Json::Int64(request.connectTimeout.count());
+    json["documentOnly"] = request.documentOnly;
     json["revalidate"] = request.revalidate;
     json["fixture"] = fixture;
     return json;
@@ -101,6 +106,11 @@ RetrieverRequest DecodeRequest(const Json::Value& json)
             std::chrono::nanoseconds(json["deadline"].asInt64())));
     request.maxBytes = json["maxBytes"].asUInt64();
     request.maxRequests = json["maxRequests"].asUInt();
+    request.maxAttempts = json["maxAttempts"].asUInt();
+    request.maxRedirects = json["maxRedirects"].asUInt();
+    request.requestInterval = std::chrono::milliseconds(json["intervalMs"].asInt64());
+    request.connectTimeout = std::chrono::milliseconds(json["connectMs"].asInt64());
+    request.documentOnly = json["documentOnly"].asBool();
     request.revalidate = json["revalidate"].asBool();
     return request;
 }
@@ -112,6 +122,9 @@ Json::Value EncodeResult(const RetrieverResult& result)
     {
         json["error"] = static_cast<int>(error->code);
         json["message"] = error->message;
+        json["requestsUsed"] = error->requestsUsed;
+        json["responseBytes"] = Json::UInt64(error->responseBytes);
+        if (error->redirectTarget) json["redirectTarget"] = *error->redirectTarget;
         if (error->status) json["status"] = Json::Int64(*error->status);
         if (error->retryAfter) json["retryAfter"] = Json::Int64(error->retryAfter->count());
         return json;
@@ -121,6 +134,7 @@ Json::Value EncodeResult(const RetrieverResult& result)
     json["headers"] = EncodeHeaders(response.headers);
     json["body"] = Hex(response.body);
     json["url"] = response.effectiveUrl;
+    json["requestsUsed"] = response.requestsUsed;
     json["elapsed"] = Json::Int64(response.elapsed.count());
     return json;
 }
@@ -131,10 +145,13 @@ RetrieverResult DecodeResult(const Json::Value& json)
     if (json.isMember("error"))
     {
         if (!json["error"].isInt() || json["error"].asInt() < 0 ||
-            json["error"].asInt() > static_cast<int>(RetrievalCode::JavaScriptRequired) ||
+            json["error"].asInt() > static_cast<int>(RetrievalCode::RedirectDenied) ||
             !json["message"].isString() || json["message"].asString().size() > 512)
             throw std::runtime_error("Invalid helper error");
         RetrieverError error{static_cast<RetrievalCode>(json["error"].asInt()), json["message"].asString()};
+        error.requestsUsed = json["requestsUsed"].asUInt();
+        error.responseBytes = json["responseBytes"].asUInt64();
+        if (json["redirectTarget"].isString()) error.redirectTarget = json["redirectTarget"].asString();
         if (json["status"].isInt64()) error.status = json["status"].asInt64();
         if (json["retryAfter"].isInt64()) error.retryAfter = std::chrono::seconds(json["retryAfter"].asInt64());
         return error;
@@ -143,7 +160,7 @@ RetrieverResult DecodeResult(const Json::Value& json)
         throw std::runtime_error("Invalid helper result");
     return RetrieverResponse{json["status"].asInt64(), DecodeHeaders(json["headers"]),
         Unhex(json["body"], 16 * 1024 * 1024), json["url"].asString(),
-        std::chrono::milliseconds(json["elapsed"].asInt64())};
+        std::chrono::milliseconds(json["elapsed"].asInt64()), {}, json["requestsUsed"].asUInt()};
 }
 
 } // namespace Scriptorium

@@ -66,3 +66,88 @@ and build, source settings restart/redaction checks, development GDB/Vite
 and Ollama checks. The production `scriptorium:task010` image passed startup,
 health, source access descriptors and packaged dependency checks; Chromium
 is unavailable under the default Docker namespace policy.
+
+TASK-012 adds the first persistent metadata catalog. Migration 7 stores separate
+StoryID and PublicationID UUIDv7 identifiers, provider-scoped publication
+identities and default local library membership. AO3 work and chapter URLs
+resolve to the same work identity. Standard cURL checks the public robots
+policy and retrieves bounded work metadata from eligible AO3 sources. The
+provider verifies document identity and parses attribution, summary, tags,
+statistics and series membership with libxml2. Expiring previews are
+session-scoped. Explicit confirmation rechecks source eligibility and adds
+the story, publication and library membership in a SQLite transaction.
+
+The Add to Library Search tab queries SQLite. Source discovery remains an
+explicit tab using the earlier provider and inference pipeline. My Library
+has a bottom inspector with compact and expanded views. Series assignments
+come from AO3 metadata. The inspector links indexed stories through shared,
+documented series membership and shows empty states when no links or artwork are available. Characters and pairings remain tags. Chapter
+content, reading progress and binary artwork remain outside the catalog.
+
+TASK-012 passed eight Debug tests with standard cURL and ten Release tests
+with both cURL backends and Chromium enabled. The Vite build and desktop and
+mobile fixture browser workflows passed, including a native server restart.
+The live AO3 chapter URL returned HTTP 429 before a metadata preview and the
+temporary library stayed empty. Docker daemon permissions blocked the
+container smoke test.
+
+TASK-013 migration 8 stores common retrieval overrides and separate standard
+cURL and cURL Impersonate connection timeouts per source. The source editor
+renders the selected transport's fields and retains dormant overrides.
+Provider requirements and operation deadlines still constrain requests.
+The shared cURL implementation checks redirect destinations before sending,
+separates redirect hops from retries and the HTTP request budget, and applies
+origin pacing. Chromium retains its existing native navigation and readiness
+policies. AO3 approves only queryless navigation within the same work and its
+cached robots policy.
+
+The TASK-013 live frontend test saved standard cURL options and submitted the
+original AO3 chapter URL in a disposable database. Robots retrieval returned
+HTTP 200 and the canonical work request timed out before receiving an upstream
+HTTP status. Live metadata and the earlier redirect destination remain
+unverified. Controlled browser and HTTP fixtures verified the typed local
+budget failure and the permitted redirect path through confirmation.
+
+Source selection now uses capability subset matching for every access method.
+AO3 and Royal Road advertise compatibility with cURL, cURL Impersonate and
+Chromium. AO3 uses restricted document retrieval, with provider-approved
+redirects and no Chromium subresource requests or JavaScript execution.
+Unavailable matching retrievers remain visible as disabled choices. Devvit's
+authorized standard HTTP identity requirement remains in its descriptor.
+
+Robots policy retrieval is now shared by origin through RobotsPolicyService
+using standard cURL, independent of the selected page renderer. It matches
+the Scriptorium product token and retains conservative denial behavior.
+HTTP error conversion preserves request counts. Chromium publishes counts
+before early origin responses and excludes rejected resource requests from
+the count; the relay no longer generates an artificial HTTP 403. The controlled
+server verified HTTP 403 with one admitted request, zero-budget failure
+without upstream status, and the one-request redirect budget without
+contacting the redirect target. All eight Debug and ten Release tests passed,
+and the catalog browser fixture passed. A single subsequent live Chromium
+analysis retrieved robots.txt using standard cURL (HTTP 200, one request),
+then the AO3 work page returned HTTP 403. No metadata was imported.
+
+Source updates now retain per-retriever settings when a different transport
+is selected or partially updated. Legacy response-only Devvit token status
+fields and an empty Chromium transport configuration are accepted without
+granting credentials. The editor displays and focuses backend HTTP validation
+details and retains failed drafts. AO3 keeps the canonical work URL and a
+distinct queryless retrieval URL, requesting a submitted chapter directly.
+Scoped Chromium import applies configured attempts and redirects at the
+coordinator level; each isolated navigation has one request while the
+overall operation retains its provider/source cap and deadline. Effective
+configuration and deadline are logged before native retrieval.
+
+The saved AO3 preferences were inspected read-only. Test coverage reproduced
+the valid seven-request, 30-second, five-second-interval, and 15-second
+connect-timeout settings in a disposable source, verified successful PUT and
+transport switching, and verified explicit backend validation errors in the
+browser. The provider retains its 15-second analysis and four-request work
+fetch ceilings. The original rejected request payload was unavailable.
+Local HTTP fixtures verify direct chapter retrieval and no parent request
+with each native transport. Live AO3 testing remains paused at the user's request.
+
+The configurable retrieval and cURL connection timeout ceilings are now
+300,000 ms. AO3 uses the configured analysis deadline up to that ceiling,
+with the existing 15-second default and shared request budget.

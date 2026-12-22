@@ -41,6 +41,17 @@ Avoid mandatory external services. Future installations may use a local database
 - Development: VS Code, CMake Tools, GDB and Vite development server.
 - Distribution: Linux Docker image with the compiled backend and production frontend served from the same origin.
 
+## Backend logs
+
+Debug builds emit first-party spdlog messages at trace level. Release builds
+emit info and higher. The startup message reports the active level and logs
+flush at that level. Drogon and Trantor use the same spdlog sink at info level
+to keep raw framework HTTP tracing out of the logs.
+
+AO3 import logs distinguish the robots policy and work-page retrievals. Each
+stage reports its outcome and any upstream HTTP status. Debug adds policy
+cache and cooldown details, transfer sizes, cURL attempts, and API request and response events. Outbound HTTP logs show the request method, origin and path, including actual redirect hops. Queries are redacted, and credentials, preview handles and publication text stay private. Chromium main-document requests log at info and subresources at trace. Isolated helper diagnostics go to stderr so their stdout response protocol remains intact.
+
 ## Inference deployment
 
 Scriptorium is an inference client, not an inference engine by default. Users may connect to a server running on the same host, in another Docker container, or remotely. This allows multiple applications and hosted workspaces to reuse the same models and CPU/GPU resources rather than loading duplicate models in each application container.
@@ -55,7 +66,7 @@ Scriptorium is an inference client, not an inference engine by default. Users ma
 
 The first milestone is strictly a runnable application foundation: a minimal Drogon executable, a mostly empty Mantine sidebar with routed tabs, a health endpoint and a frontend-to-backend connectivity check. CMake coordinates builds, vcpkg installs native dependencies, and a compound VS Code launch starts both processes. A Docker image serves the production frontend directly through Drogon.
 
-TASK-002 extends this foundation with typed configuration, SQLite migrations and a filesystem content store. No catalog, authentication, scraping, AI inference, permissions or reader features are implemented. Do not include llama.cpp or other inference dependencies in the default build.
+TASK-002 established typed configuration, SQLite migrations and a filesystem content store. TASK-012 adds a persistent metadata catalog and the default local library. Inference remains optional. Account management and a reader are future milestones.
 
 ### Settings and Add to Library
 
@@ -67,29 +78,71 @@ describes a publication platform and its planned capabilities. A source instance
 holds a display name, enabled and search inclusion preferences, and platform
 settings. Multiple instances may share one provider.
 
-Archive of Our Own and Royal Road can be enabled in settings and are planned
-to use native parsing. Reddit can be enabled for discovery independently of
-acquisition. Search inclusion requires one subreddit. URL-only instances may
+Archive of Our Own supports public metadata import through compatible
+retrievers, including standard cURL, cURL Impersonate and Chromium. Royal Road
+and Reddit provide their existing optional discovery flows. The source editor
+lists all capability matches and marks unavailable retrievers as disabled.
+Reddit discovery and acquisition have independent eligibility. Search inclusion requires one subreddit. URL-only instances may
 leave it blank. Subreddit settings accept
 a bare name or an `r/` or `/r/` prefix and store the name alone. The optional
 story flair filter belongs to the instance.
 
-**Library → Add to Library** provides From URL and Search tabs. The URL field
-validates HTTP(S) syntax locally. The Search tab checks which saved instances
-can run searches. Enable Search in source settings expresses a preference and
-actual search also requires an operational adapter.
+**My Library → Add to Library → From URL** analyzes a public AO3 work or
+chapter URL. Enable an Archive of Our Own source with an eligible retriever in **Settings → Sources**
+first. If several AO3 configurations qualify, import uses the earliest saved
+eligible instance. Chapter links identify their canonical parent work in the
+catalog, while the valid submitted chapter path is fetched directly. Query
+and fragment variants are stripped before sending the request; a chapter
+request is never automatically substituted with a parent request.
+Review the recovered metadata and choose **Yes and import to library** to save
+it. Choose **No** to edit the link again. Previews expire after five minutes
+and closing the dialog discards the preview.
 
-The discovery contract is `POST /api/v1/search` with a title `query` and/or Reddit `author`, optional
-`sourceInstanceIds`, relevance order, an optional `limit` of 1–40 and a `page` of 1–25. Responses
-carry transient result groups, per-source statuses and `nextPage` when available. Candidate selection
-stays in the dialog until an import workflow exists.
+The catalog records a logical story and its external publications separately
+using backend-generated Boost.UUID v7 identifiers. Repeating an import of the
+same AO3 work reuses its IDs and ensures membership in the default local library.
+The server persists metadata and links readers to the original publication.
+AO3 import obtains the robots policy through the shared HTTP-only
+`RobotsPolicyService`. It uses standard cURL independently of the full-page
+retriever, and caches successful policies by origin for 30 minutes. The
+policy and metadata requests identify Scriptorium consistently. Specific
+case-insensitive product-token rules take precedence over wildcard groups.
+Multiple matching groups combine, and longest matching paths take precedence.
+Policy retrieval failures are conservative denials, including HTTP 403,
+and are never used to justify switching transports. The page uses bounded HTTPS
+retrieval. Chromium's metadata mode restricts navigation to the approved
+document, disables JavaScript and blocks subresources. Isolated executors
+return proposed redirects to the parent for provider approval. Import follows
+approved queryless same-work redirects within the request and redirect limits
+and stops at access gates. Use personal indexing within AO3's applicable terms. See the [AO3 Terms of Service FAQ](https://secure.ao3.org/tos_faq?hide_banner=true).
 
-Royal Road title discovery uses one bounded HTTPS request per search page for
-the selected Royal Road instances. Enable the instance and **Enable Search**
-under **Settings → Sources**, then submit a title in **Library → Add to Library
-→ Search**. During development, the transport and parser are verified with local
-HTML fixtures. Live automated verification requires express permission.
-Provider acquisition and parser profiles remain future work.
+**Search** searches saved titles and author names locally. Add an indexed result
+directly or choose **Import story** to analyze its URL. In **My Library**,
+select a story to open the docked inspector. Expand it for Overview,
+Publications, Relationships and Gallery. AO3 series links represent
+membership and connect catalog stories with the same documented series.
+
+The versioned catalog API exposes these endpoints.
+
+- `POST /api/v1/imports/analyze` with `url` and `operationId`
+- `DELETE /api/v1/imports/analysis/{operationId}` to cancel an analysis
+- `POST /api/v1/imports/previews/{previewId}` to confirm and `DELETE` to discard
+- `GET /api/v1/library` and `GET /api/v1/catalog` with `q`, `status`,
+  `sort` and `page` parameters
+- `PUT /api/v1/library/{storyId}` to add a catalog entry to the local library
+- `GET /api/v1/catalog/{storyId}/relationships` for connections through documented series memberships
+
+Import operations use the existing `X-Scriptorium-Interaction-Owner`
+session header. Accounts and explicit library selection are future work.
+
+**Source discovery** is the explicit remote search tab. The discovery contract
+remains `POST /api/v1/search` with title `query` and/or Reddit `author`,
+optional `sourceInstanceIds`, relevance order, a `limit` of 1–40 and a
+`page` of 1–25. Responses carry transient result groups, per-source statuses
+and `nextPage` when available. Royal Road title discovery uses one bounded
+HTTPS request per search page for the selected instances. Enable the instance
+and **Enable Search**, then use **Source discovery**. Live Royal Road automated
+verification requires express permission.
 
 Run `ctest --test-dir build/debug -R '^Search$' --output-on-failure` for the
 fixture-backed discovery API and `node --test Web/tests/publicationDisplay.test.mjs`
@@ -221,6 +274,52 @@ Verification interstitials detected by the Reddit document parser carry the
 does not hide successful results from other sources. The retriever error contract
 also reserves `javascript_required` for content that needs rendered JavaScript;
 HTTP 200 HTML remains a valid transport response until a source classifies it.
+
+### Per-source retrieval options
+
+**Settings → Sources** stores common retrieval overrides separately from
+each transport's settings. Standard cURL and cURL Impersonate each have
+their own connection timeout. Clearing an input restores the default.
+Switching retrievers retains the other transport's saved settings.
+Partial transport updates preserve omitted retriever configurations. A failed
+save keeps the draft and focuses the backend validation message.
+
+The HTTP defaults are one attempt, up to three redirects, four HTTP requests,
+a 15-second timeout, a two-second platform interval, and a 4 MiB transfer
+limit. The connection timeout defaults to five seconds. Both timeout settings
+accept up to 300,000 milliseconds (five minutes). Provider requirements
+and existing operation limits can lower these ceilings. HTTP attempts and
+redirects share the wall-clock deadline and request cap. Safe GET retries
+are limited to transient transport failures and eligible gateway responses.
+Redirects are checked before sending a request and cannot expand origin scope.
+Response bytes are bounded across the logical transfer.
+
+Chromium inherits provider and browser readiness limits. For full-page
+navigation its request cap includes main-frame and subresource requests. The request interval spaces
+browser retrieval operations at the origin and the native browser retains its
+existing subresource controls. HTTP attempts and redirect overrides are
+inactive for Chromium.
+
+AO3 has a shared Analyze deadline of up to five minutes (15 seconds by
+default) and a five-request budget. Source overrides
+are saved independently of these provider ceilings. Chromium's single-document
+executor admits one HTTP request per isolated navigation; the coordinator
+preserves the logical cap, retries, approved redirect hops, response bytes and
+shared deadline across navigations. Effective settings and the remaining
+deadline are logged before the logical retrieval and each actual navigation. An uncached robots
+lookup uses the lightweight standard HTTP client and can send one HTTP request. Work metadata can send up to four, subject
+to the source settings and remaining budget. AO3 checks the cached robots
+policy on each approved same-work hop. Typed failure responses carry the
+upstream HTTP status when available, separately from the application status.
+AO3 HTTP 429 responses use the upstream Retry-After duration when supplied,
+with a 60-second fallback. The import dialog reports the remaining cooldown
+in hours, minutes and seconds on each analysis attempt.
+
+Chromium counts admitted native resource requests and rejects requests before
+incrementing the budget. An admitted request may fail before transmission.
+Early HTTP responses and errors preserve the count. Local budget failures
+have their own typed error, and the isolated relay closes forbidden requests
+without manufacturing an upstream HTTP response.
 
 ### Human verification in browser searches
 
@@ -699,3 +798,77 @@ See the [live matrix and search contract](Integrations/Reddit/Devvit/scriptorium
 
 The companion passed eight tests, typecheck, lint and build. Native Debug and
 Release each passed all nine CTest entries, including the mocked Devvit pipeline.
+
+### TASK-012 validation
+
+- Debug used the pinned vcpkg manifest with Chromium and cURL Impersonate
+  disabled. Release used both retrievers and the pinned official CEF binaries.
+  `cmake --build build/task012-debug` and `cmake --build build/task012-release`
+  passed. `ctest --test-dir build/task012-debug --output-on-failure` passed
+  eight tests. The equivalent Release command passed ten, including
+  `RetrievalBothBackends`, `RetrievalChromium` and `Catalog`.
+- The production Vite build, TypeScript check and
+  `node --test Web/tests/publicationDisplay.test.mjs` passed. The fixture
+  browser test passed at desktop and mobile widths. It covered search-to-import
+  navigation, preview cancellation and dismissal, confirmation, duplicate
+  imports, adding an indexed story, the inspector and all four tabs, series
+  connections, and stable IDs after restarting the fixture server.
+- To reproduce the browser checks, run
+  `node Web/tests/catalog.browser.mjs build/task012-debug/Tests/scriptorium_test_Catalog build/task012-release/share/scriptorium/web`.
+  The test uses Node 22.13 or later and Playwright Chromium. Set
+  `PLAYWRIGHT_MODULE` to Playwright's `index.mjs` if installed outside the repo.
+  The fixture server binds to loopback and uses a disposable database.
+- Live AO3 acceptance reached the production import endpoint from the actual
+  frontend using the supplied chapter URL and an enabled standard cURL
+  configuration. Retrieval returned HTTP 429 with `rate_limited` before a
+  metadata preview. The temporary library stayed empty. Live metadata,
+  confirmation and restart were blocked by the rate limit.
+- `bash -n Docker/build.sh` passed. Docker runtime validation was blocked
+  by permission to access the daemon socket.
+
+### TASK-013 validation
+
+- Built the Debug and Release configurations with the pinned vcpkg manifest.
+  `ctest --test-dir build/task012-debug --output-on-failure` passed eight tests.
+  The equivalent Release command passed ten. Also ran
+  `build/task012-debug/Tests/scriptorium_test_Retrieval loopback` for the
+  explicit standard cURL redirect and retry cases.
+- Ran the Vite production build and
+  `node --test Web/tests/publicationDisplay.test.mjs`. Playwright verified
+  switching transports, preserving settings after restart and rejected settings,
+  along with the AO3 fixture's insufficient-budget error and a successful
+  confirmation and reimport. The source settings test is
+  `node Web/tests/sourceSettings.browser.mjs build/task012-release/bin/scriptorium build/task012-release/share/scriptorium/web`.
+  The browser test setup is the same as for TASK-012.
+- Live acceptance used the original chapter URL through the frontend after
+  saving standard cURL options in the source editor. The robots policy returned
+  HTTP 200. The canonical work request timed out without an upstream HTTP
+  status, and the application returned HTTP 504 with `timeout`. The earlier
+  HTTP 302 destination could not be determined. The temporary library stayed empty.
+- `bash -n Docker/build.sh` passed. Docker daemon access was denied.
+
+### Shared robots policy and Chromium accounting validation
+
+`ctest --test-dir build/task012-debug --output-on-failure` passed eight tests,
+and the equivalent Release command passed ten. The controlled Chromium
+fixture checks a real HTTP 403 with one admitted request, local zero-budget
+failure with no upstream status, and blocked redirect targets. The
+`Web/tests/catalog.browser.mjs` fixture passed at desktop and mobile widths.
+
+After these fixtures passed, the live AO3 chapter-link analysis used Chromium
+for the work page and standard cURL for robots.txt. The robots policy returned
+HTTP 200 in one request. The work page returned HTTP 403, reported as
+`access_denied`. The temporary library remained empty. The original historical
+robots.txt 403 cannot be attributed conclusively from its old diagnostics.
+
+### Source persistence and chapter URL validation
+
+The source settings browser fixture covers all six common retrieval options,
+both cURL-specific connection timeouts, partial transport updates, invalid
+save feedback, and restart persistence. The catalog and controlled native
+HTTP fixtures verify a direct chapter retrieval using one request, with the
+canonical parent work retained as publication identity and no parent HTTP
+request. Chromium tests check insufficient and sufficient logical budgets,
+configured redirect limits, and the one-request isolated navigation cap.
+All verification used disposable databases and controlled local server
+fixtures. Live AO3 testing is paused.
